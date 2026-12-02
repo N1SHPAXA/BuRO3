@@ -1,0 +1,24 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(powershell -Command \"Get-Content script.js | Select-String -Pattern 'knowledgeBase' | head -5\")",
+      "Bash(powershell -Command \" \\(Get-Content script.js\\) -match 'knowledgeBase' | Out-Null && echo 'knowledgeBase found' || echo 'NOT FOUND'\")",
+      "Bash(powershell -Command \"try { \\(Get-Content script.js | Out-String\\) | Validate-ScriptToken } catch { 'Has errors' }\")",
+      "Bash(powershell -noe -Command \"Select-String -Path 'script.js' -Pattern '^function sendMessage' -Count\")",
+      "Bash(powershell -noe -Command \"Select-String -Path 'script.js' -Pattern '^function sendMessage'\")",
+      "Bash(node -e \"try { require\\('fs'\\).readFileSync\\('script.js', 'utf8'\\); console.log\\('Script loads OK'\\); } catch\\(e\\) { console.log\\('Error: ' + e.message\\); }\")",
+      "Bash(node --check script.js)",
+      "Bash(node -e \"console.log\\('Script loads successfully'\\);\")",
+      "Bash(grep -nE '\\\\|[a-z]{1,3}\\([^\\\\w]|$\\)' script.js)",
+      "Bash(node /tmp/test_engine.cjs)",
+      "Bash(grep -v '//')",
+      "Bash(grep -nE '\\\\|\\(ram|js|ai|c|sql|api|git|sun|moon|star|planet|earth|cell|bone|mass|force|energy|matter|dna|rna|blood|virus|water|brain|bacteria|fungus|heart|gas\\)\\\\/i' script.js)",
+      "Bash(cd \"C:\\\\Users\\\\prash\\\\OneDrive\\\\Desktop\\\\mini-ai-project\" && rm -f /tmp/test_engine.cjs /tmp/fix_regex.cjs /tmp/script.backup.js && git status)",
+      "Bash(git commit *)",
+      "Bash(git add *)",
+      "Bash(node --check \"C:\\\\Users\\\\prash\\\\OneDrive\\\\Desktop\\\\mini-ai-project\\\\script.js\")",
+      "Bash(node --check auth.js)",
+      "Bash(node --check firebase.js)"
+    ]
+  }
+}

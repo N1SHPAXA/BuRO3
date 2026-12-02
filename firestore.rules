@@ -1,0 +1,254 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default-deny safety net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    // Core primitives
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isVerifiedOwner(userId) {
+      return isSignedIn()
+        && request.auth.uid == userId
+        && request.auth.token.email_verified == true;
+    }
+
+    function isValidId(id) {
+      return id is string
+        && id.size() >= 1
+        && id.size() <= 128
+        && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidUserProfile(data, userId) {
+      return data.keys().hasAll(['uid', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly([
+          'uid', 'displayName', 'email', 'photoURL',
+          'systemInstruction', 'preferredThinkingLevel', 'autoLearn',
+          'tokenBalance', 'quotaDate', 'sulavUsedToday', 'khaliUsedToday',
+          'totalNprSpent', 'welcomeBonusClaimed',
+          'createdAt', 'updatedAt'
+        ])
+        && data.uid is string && data.uid == userId && isValidId(data.uid)
+        && (!('displayName' in data) || (data.displayName is string && data.displayName.size() <= 120))
+        && (!('email' in data) || (data.email is string && data.email.size() <= 254))
+        && (!('photoURL' in data) || (data.photoURL is string && data.photoURL.size() <= 500))
+        && (!('systemInstruction' in data) || (data.systemInstruction is string && data.systemInstruction.size() <= 2000))
+        && (!('preferredThinkingLevel' in data) || (data.preferredThinkingLevel is string && data.preferredThinkingLevel in ['LOW', 'HIGH', 'XHIGH']))
+        && (!('autoLearn' in data) || (data.autoLearn is bool))
+        && (!('tokenBalance' in data) || (data.tokenBalance is int && data.tokenBalance >= 0 && data.tokenBalance <= 1000000))
+        && (!('quotaDate' in data) || (data.quotaDate is string && data.quotaDate.size() == 10 && data.quotaDate.matches('^[0-9]{4}-[0-9]{2}-[0-9]{2}$')))
+        && (!('sulavUsedToday' in data) || (data.sulavUsedToday is int && data.sulavUsedToday >= 0 && data.sulavUsedToday <= 10000))
+        && (!('khaliUsedToday' in data) || (data.khaliUsedToday is int && data.khaliUsedToday >= 0 && data.khaliUsedToday <= 10000))
+        && (!('totalNprSpent' in data) || (data.totalNprSpent is int && data.totalNprSpent >= 0 && data.totalNprSpent <= 10000000))
+        && (!('welcomeBonusClaimed' in data) || (data.welcomeBonusClaimed is bool))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidWalletTransition() {
+      return (
+        (!('tokenBalance' in existing()) || incoming().tokenBalance <= existing().tokenBalance)
+        || (
+          (!('welcomeBonusClaimed' in existing()) || existing().welcomeBonusClaimed == false)
+          && (!('tokenBalance' in existing()) || existing().tokenBalance == 0)
+          && (!('totalNprSpent' in existing()) || existing().totalNprSpent == 0)
+          && ('welcomeBonusClaimed' in incoming())
+          && incoming().welcomeBonusClaimed == true
+          && incoming().tokenBalance == 351
+        )
+        || (
+          ('totalNprSpent' in existing())
+          && ('tokenBalance' in existing())
+          && incoming().totalNprSpent >= existing().totalNprSpent + 100
+          && incoming().totalNprSpent <= existing().totalNprSpent + 5000
+          && incoming().tokenBalance <= existing().tokenBalance + 700
+        )
+      );
+    }
+
+    function isValidChatSession(data, userId, chatId) {
+      return data.keys().hasAll(['id', 'userId', 'title', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'title', 'mode', 'messageCount', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == chatId && isValidId(data.id)
+        && data.userId is string && data.userId == userId && isValidId(data.userId)
+        && data.title is string && data.title.size() >= 1 && data.title.size() <= 140
+        && (!('mode' in data) || (data.mode is string && data.mode.size() <= 64))
+        && (!('messageCount' in data) || (data.messageCount is int && data.messageCount >= 0 && data.messageCount <= 5000))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidChatMessage(data, userId, messageId) {
+      return data.keys().hasAll(['id', 'userId', 'role', 'content', 'createdAt'])
+        && data.keys().hasOnly([
+          'id', 'userId', 'role', 'content',
+          'attachmentsSummary', 'groundingSourcesJson', 'learnedTopic',
+          'createdAt'
+        ])
+        && data.id is string && data.id == messageId && isValidId(data.id)
+        && data.userId is string && data.userId == userId && isValidId(data.userId)
+        && data.role is string && data.role in ['user', 'assistant']
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 60000
+        && (!('attachmentsSummary' in data) || (data.attachmentsSummary is string && data.attachmentsSummary.size() <= 500))
+        && (!('groundingSourcesJson' in data) || (data.groundingSourcesJson is string && data.groundingSourcesJson.size() <= 12000))
+        && (!('learnedTopic' in data) || (data.learnedTopic is string && data.learnedTopic.size() <= 200))
+        && data.createdAt is timestamp;
+    }
+
+    function isValidLearnedMemory(data, userId, memoryId) {
+      return data.keys().hasAll(['id', 'userId', 'category', 'topic', 'content', 'source', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['id', 'userId', 'category', 'topic', 'content', 'source', 'createdAt', 'updatedAt'])
+        && data.id is string && data.id == memoryId && isValidId(data.id)
+        && data.userId is string && data.userId == userId && isValidId(data.userId)
+        && data.category is string && data.category in ['fact', 'programming', 'preference', 'concept', 'rule']
+        && data.topic is string && data.topic.size() >= 1 && data.topic.size() <= 120
+        && data.content is string && data.content.size() >= 1 && data.content.size() <= 2000
+        && data.source is string && data.source in ['auto', 'manual']
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    // Connection health sentinel (contains no user data or PII)
+    match /test/connection {
+      allow get: if isSignedIn();
+    }
+
+    // Private user profiles (no collection listing allowed)
+    match /users/{userId} {
+      allow get: if isVerifiedOwner(userId) && isValidId(userId);
+      allow create: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().tokenBalance == 351
+        && incoming().welcomeBonusClaimed == true
+        && incoming().sulavUsedToday == 0
+        && incoming().khaliUsedToday == 0
+        && incoming().totalNprSpent == 0
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time;
+      allow update: if isVerifiedOwner(userId)
+        && isValidId(userId)
+        && isValidUserProfile(incoming(), userId)
+        && incoming().uid == existing().uid
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && (!('welcomeBonusClaimed' in existing()) || existing().welcomeBonusClaimed == false || (('welcomeBonusClaimed' in incoming()) && incoming().welcomeBonusClaimed == true))
+        && isValidWalletTransition()
+        && (
+          incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'email', 'photoURL',
+            'systemInstruction', 'preferredThinkingLevel', 'autoLearn',
+            'updatedAt'
+          ])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'tokenBalance', 'quotaDate', 'sulavUsedToday', 'khaliUsedToday', 'totalNprSpent',
+            'updatedAt'
+          ])
+          || incoming().diff(existing()).affectedKeys().hasOnly([
+            'displayName', 'email', 'photoURL',
+            'tokenBalance', 'quotaDate', 'sulavUsedToday', 'khaliUsedToday', 'totalNprSpent', 'welcomeBonusClaimed',
+            'updatedAt'
+          ])
+        );
+      allow delete: if isVerifiedOwner(userId) && isValidId(userId);
+
+      // User chat sessions
+      match /chats/{chatId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(chatId);
+        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(chatId)
+          && isValidChatSession(incoming(), userId, chatId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(chatId)
+          && isValidChatSession(incoming(), userId, chatId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && (
+            incoming().diff(existing()).affectedKeys().hasOnly(['title', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['mode', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['messageCount', 'updatedAt'])
+            || incoming().diff(existing()).affectedKeys().hasOnly(['title', 'messageCount', 'updatedAt'])
+          );
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(chatId);
+
+        // Chat messages (Master Gate checks parent ChatSession ownership)
+        match /messages/{messageId} {
+          allow get: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(chatId)
+            && isValidId(messageId)
+            && get(/databases/$(database)/documents/users/$(userId)/chats/$(chatId)).data.userId == request.auth.uid;
+          allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+          allow create: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(chatId)
+            && isValidId(messageId)
+            && isValidChatMessage(incoming(), userId, messageId)
+            && incoming().createdAt == request.time
+            && exists(/databases/$(database)/documents/users/$(userId)/chats/$(chatId))
+            && get(/databases/$(database)/documents/users/$(userId)/chats/$(chatId)).data.userId == request.auth.uid;
+          allow update: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(chatId)
+            && isValidId(messageId)
+            && isValidChatMessage(incoming(), userId, messageId)
+            && incoming().id == existing().id
+            && incoming().userId == existing().userId
+            && incoming().role == existing().role
+            && incoming().createdAt == existing().createdAt
+            && incoming().diff(existing()).affectedKeys().hasOnly(['content', 'groundingSourcesJson', 'learnedTopic'])
+            && get(/databases/$(database)/documents/users/$(userId)/chats/$(chatId)).data.userId == request.auth.uid;
+          allow delete: if isVerifiedOwner(userId)
+            && isValidId(userId)
+            && isValidId(chatId)
+            && isValidId(messageId)
+            && get(/databases/$(database)/documents/users/$(userId)/chats/$(chatId)).data.userId == request.auth.uid;
+        }
+      }
+
+      // Learned memories / knowledge base
+      match /memories/{memoryId} {
+        allow get: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(memoryId);
+        allow list: if isVerifiedOwner(userId) && existing().userId == request.auth.uid;
+        allow create: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(memoryId)
+          && isValidLearnedMemory(incoming(), userId, memoryId)
+          && incoming().createdAt == request.time
+          && incoming().updatedAt == request.time;
+        allow update: if isVerifiedOwner(userId)
+          && isValidId(userId)
+          && isValidId(memoryId)
+          && isValidLearnedMemory(incoming(), userId, memoryId)
+          && incoming().id == existing().id
+          && incoming().userId == existing().userId
+          && incoming().source == existing().source
+          && incoming().createdAt == existing().createdAt
+          && incoming().updatedAt == request.time
+          && incoming().diff(existing()).affectedKeys().hasOnly(['category', 'topic', 'content', 'updatedAt']);
+        allow delete: if isVerifiedOwner(userId) && isValidId(userId) && isValidId(memoryId);
+      }
+    }
+  }
+}

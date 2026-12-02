@@ -1,0 +1,6 @@
+{
+  "name": "NepeX AI",
+  "description": "Personal AI assistant with deep reasoning, programming mastery, live web grounding, multimodal analysis, persistent learning memory, and Google Cloud sync.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

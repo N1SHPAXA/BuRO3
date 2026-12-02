@@ -1,0 +1,260 @@
+/* =========================================================
+   AUTH SCREEN — SIGNUP + SIGNIN + PHONE OTP + GOOGLE
+========================================================= */
+
+.auth-screen {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(ellipse at 52% 5%, rgba(104, 76, 214, .28), transparent 34%),
+    radial-gradient(ellipse at 88% 78%, rgba(29, 151, 190, .12), transparent 30%),
+    #070914;
+}
+
+.auth-card {
+  position: relative;
+  width: 380px;
+  max-width: 90vw;
+  padding: 38px 32px 30px;
+  border: 1px solid rgba(166, 139, 255, .22);
+  border-radius: 24px;
+  background: linear-gradient(155deg, rgba(24, 28, 58, .97), rgba(11, 15, 34, .98));
+  box-shadow: 0 28px 80px rgba(0, 0, 0, .52), 0 0 40px rgba(117, 103, 224, .08);
+  backdrop-filter: blur(12px);
+}
+
+.auth-card form {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.auth-card form h3 {
+  color: #d8d6f5;
+  font-size: 15px;
+  font-weight: 650;
+  margin-bottom: 4px;
+}
+
+.auth-card input {
+  width: 100%;
+  padding: 11px 14px;
+  border: 1px solid rgba(166, 139, 255, .2);
+  border-radius: 11px;
+  outline: none;
+  background: rgba(15, 19, 40, .85);
+  color: #f2eaff;
+  font-family: inherit;
+  font-size: 13px;
+  transition: border-color .2s ease, box-shadow .2s ease;
+}
+
+.auth-card input:focus {
+  border-color: rgba(158, 144, 255, .6);
+  box-shadow: 0 0 0 3px rgba(169, 139, 255, .08);
+}
+
+.auth-btn {
+  width: 100%;
+  padding: 11px 0;
+  border: 1px solid rgba(166, 139, 255, .28);
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(76, 57, 139, .85), rgba(36, 67, 105, .85));
+  color: #f2eaff;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background .2s ease, transform .2s ease, box-shadow .2s ease;
+}
+
+.auth-btn:hover {
+  background: linear-gradient(135deg, rgba(96, 72, 170, .9), rgba(48, 85, 130, .9));
+  transform: translateY(-1px);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, .22);
+}
+
+.auth-google {
+  background: rgba(255, 255, 255, .07);
+  border-color: rgba(255, 255, 255, .18);
+  color: #e0def7;
+}
+
+.auth-google:hover {
+  background: rgba(255, 255, 255, .13);
+  border-color: rgba(121, 228, 255, .35);
+}
+
+.auth-switch {
+  margin-top: 6px;
+  color: #777da7;
+  font-size: 12px;
+  text-align: center;
+}
+
+.auth-switch a {
+  color: #b99aff;
+  cursor: pointer;
+  text-decoration: none;
+  font-weight: 600;
+}
+
+.auth-switch a:hover {
+  color: #d1baff;
+  text-decoration: underline;
+}
+
+/* Logo / header */
+.auth-logo {
+  text-align: center;
+  margin-bottom: 28px;
+}
+
+.auth-logo .dragon-mark {
+  width: 64px;
+  height: 64px;
+  margin: 0 auto 12px;
+}
+
+.auth-logo h2 {
+  color: #f2eaff;
+  font-size: 28px;
+  font-weight: 850;
+  letter-spacing: -1.4px;
+}
+
+.auth-logo .logo-x {
+  background: linear-gradient(135deg, #f2eaff 0%, #bca2ff 42%, #6fe5ff 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 0 10px rgba(169, 139, 255, .4));
+}
+
+.auth-logo p {
+  margin-top: 7px;
+  color: #a5a8c8;
+  font-size: 12px;
+}
+
+/* OTP / Phone screens share .auth-card but are slightly narrower */
+#otpForm, #phoneForm {
+  padding: 0;
+}
+
+/* Phone number input + reCAPTCHA */
+.phone-input-row {
+  display: flex;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+
+.phone-input-row input {
+  flex: 1;
+}
+
+#recaptcha-container {
+  margin: 16px 0;
+  display: flex;
+  justify-content: center;
+  width: 100%;
+}
+
+#otpPhoneLabel {
+  display: block;
+  margin-bottom: 8px;
+  font-size: 13px;
+  font-weight: 600;
+  color: #b99aff;
+}
+
+#otpCode {
+  width: 100%;
+  padding: 11px 14px;
+  border: 1px solid rgba(166, 139, 255, .2);
+  border-radius: 11px;
+  outline: none;
+  background: rgba(15, 19, 40, .85);
+  color: #f2eaff;
+  font-family: inherit;
+  font-size: 13px;
+  transition: border-color .2s ease, box-shadow .2s ease;
+}
+
+#otpCode:focus {
+  border-color: rgba(158, 144, 255, .6);
+  box-shadow: 0 0 0 3px rgba(169, 139, 255, .08);
+}
+
+#otpVerifyBtn {
+  width: 100%;
+  padding: 11px 0;
+  border: 1px solid rgba(166, 139, 255, .28);
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(76, 57, 139, .85), rgba(36, 67, 105, .85));
+  color: #f2eaff;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background .2s ease, transform .2s ease, box-shadow .2s ease;
+}
+
+#otpVerifyBtn:hover {
+  background: linear-gradient(135deg, rgba(96, 72, 170, .9), rgba(48, 85, 130, .9));
+  transform: translateY(-1px);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, .22);
+}
+
+#otpResend {
+  width: 100%;
+  padding: 11px 0;
+  border: 1px solid rgba(166, 139, 255, .28);
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(76, 57, 139, .85), rgba(36, 67, 105, .85));
+  color: #f2eaff;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background .2s ease, transform .2s ease, box-shadow .2s ease;
+  margin-top: 10px;
+}
+
+#otpResend:hover {
+  background: linear-gradient(135deg, rgba(96, 72, 170, .9), rgba(48, 85, 130, .9));
+  transform: translateY(-1px);
+  box-shadow: 0 6px 22px rgba(0, 0, 0, .22);
+}
+
+#otpResend:disabled {
+  background: rgba(50, 50, 60, .7);
+  color: #999;
+  cursor: not-allowed;
+}
+
+#phoneSendBtn {
+  width: 100%;
+  padding: 11px 0;
+  border: 1px solid rgba(166, 139, 255, .28);
+  border-radius: 12px;
+  background: linear-gradient(135deg, rgba(76, 57, 139, .85), rgba(36, 67, 105, .85));
+  color: #f2eaff;
+  font-size: 13px;
+  font-weight: 650;
+  cursor: pointer;
+  transition: background .2s ease, transform .2s ease, box-shadow .2s ease;
+}
+
+#phoneSendBtn:disabled {
+  background: rgba(50, 50, 60, .7);
+  color: #999;
+  cursor: not-allowed;
+}
+
+/* Responsive auth */
+@media (max-width: 480px) {
+  .auth-card { padding: 28px 20px 22px; border-radius: 18px; }
+  .auth-logo h2 { font-size: 24px; }
+}
