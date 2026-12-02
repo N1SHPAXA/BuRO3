@@ -1112,7 +1112,8 @@ export default function App() {
             body: requestPayload,
           });
           if (
-            (resAttempt.status === 502 ||
+            (resAttempt.status === 404 ||
+              resAttempt.status === 502 ||
               resAttempt.status === 503 ||
               resAttempt.status === 504) &&
             attempt < 2
@@ -1147,10 +1148,13 @@ export default function App() {
         } catch {
           const looksLikeHtml = /<!doctype|<html/i.test(rawBody);
           errPayload = {
-            error: looksLikeHtml
-              ? `BuRo3 engine is warming up (HTTP ${response.status}). Please retry in a moment.`
-              : rawBody.trim().slice(0, 220) ||
-                `BuRo3 engine error (HTTP ${response.status}).`,
+            error:
+              response.status === 404 && looksLikeHtml
+                ? "BuRo3 backend API (/api/chat) returned HTTP 404. Check that Netlify Functions (netlify.toml + netlify/functions/api.ts) or the full-stack server are deployed."
+                : looksLikeHtml
+                ? `BuRo3 engine is warming up (HTTP ${response.status}). Please retry in a moment.`
+                : rawBody.trim().slice(0, 220) ||
+                  `BuRo3 engine error (HTTP ${response.status}).`,
           };
         }
         if (response.status === 402 || errPayload.code === "INSUFFICIENT_TOKENS") {
