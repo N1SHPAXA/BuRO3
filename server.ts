@@ -79,8 +79,12 @@ async function startServer() {
       res.flushHeaders();
 
       let clientClosed = false;
+      const reqAbort = new AbortController();
       res.on("close", () => {
         clientClosed = true;
+        if (!res.writableEnded) {
+          reqAbort.abort();
+        }
       });
 
       const sendEvent = (payload: Record<string, unknown>) => {
@@ -96,7 +100,12 @@ async function startServer() {
       }, 4000);
 
       try {
-        await runChatStream(prep.ctx, sendEvent, () => clientClosed);
+        await runChatStream(
+          prep.ctx,
+          sendEvent,
+          () => clientClosed,
+          reqAbort.signal
+        );
         if (!res.writableEnded) {
           res.end();
         }

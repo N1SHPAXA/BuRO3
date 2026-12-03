@@ -54,9 +54,11 @@ export default async function handler(req: Request): Promise<Response> {
     const encoder = new TextEncoder();
     let closed = false;
     let keepaliveTimer: ReturnType<typeof setInterval> | null = null;
+    const streamAbort = new AbortController();
 
     const cleanup = () => {
       closed = true;
+      streamAbort.abort();
       if (keepaliveTimer) {
         clearInterval(keepaliveTimer);
         keepaliveTimer = null;
@@ -87,7 +89,12 @@ export default async function handler(req: Request): Promise<Response> {
         }, 4000);
 
         try {
-          await runChatStream(prep.ctx, sendEvent, () => closed);
+          await runChatStream(
+            prep.ctx,
+            sendEvent,
+            () => closed,
+            streamAbort.signal
+          );
         } catch (err) {
           const info = extractFriendlyGeminiError(err);
           sendEvent({ type: "error", error: info.message });

@@ -1909,6 +1909,27 @@ export default function App() {
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
       let buffer = "";
+      let flushTimer: number | null = null;
+
+      const cancelScheduledFlush = () => {
+        if (flushTimer !== null) {
+          window.clearTimeout(flushTimer);
+          flushTimer = null;
+        }
+      };
+
+      const flushStreamingText = () => {
+        cancelScheduledFlush();
+        setStreamingContent(streamState.accumulatedText);
+      };
+
+      const scheduleStreamingFlush = () => {
+        if (flushTimer !== null) return;
+        flushTimer = window.setTimeout(() => {
+          flushTimer = null;
+          setStreamingContent(streamState.accumulatedText);
+        }, 50);
+      };
 
       const processSseEvent = async (evt: string) => {
         const line = evt
@@ -1949,7 +1970,7 @@ export default function App() {
           streamState.activeBuxModel = toModel;
           streamState.redirectInfo = { fromModel, toModel, reason };
           streamState.accumulatedText = "";
-          setStreamingContent("");
+          flushStreamingText();
           setIsWaitingFirstToken(true);
           setStreamingRedirect(streamState.redirectInfo);
           selectBuxModel(toModel);
@@ -1970,7 +1991,7 @@ export default function App() {
         } else if (parsed.type === "delta" && parsed.text) {
           setIsWaitingFirstToken(false);
           streamState.accumulatedText += parsed.text;
-          setStreamingContent(streamState.accumulatedText);
+          scheduleStreamingFlush();
         } else if (parsed.type === "sources" && Array.isArray(parsed.sources)) {
           streamState.collectedSources = parsed.sources;
           setStreamingSources(streamState.collectedSources);
@@ -1994,27 +2015,32 @@ export default function App() {
             console.error("Auto-memory save skipped:", memErr);
           }
         } else if (parsed.type === "error") {
+          flushStreamingText();
           throw new Error(parsed.error || "Model stream error.");
         }
       };
 
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) {
-          buffer += decoder.decode();
-          if (buffer.trim()) {
-            await processSseEvent(buffer);
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) {
+            buffer += decoder.decode();
+            if (buffer.trim()) {
+              await processSseEvent(buffer);
+            }
+            break;
           }
-          break;
-        }
 
-        buffer += decoder.decode(value, { stream: true });
-        const events = buffer.split(/\r?\n\r?\n/);
-        buffer = events.pop() || "";
+          buffer += decoder.decode(value, { stream: true });
+          const events = buffer.split(/\r?\n\r?\n/);
+          buffer = events.pop() || "";
 
-        for (const evt of events) {
-          await processSseEvent(evt);
+          for (const evt of events) {
+            await processSseEvent(evt);
+          }
         }
+      } finally {
+        cancelScheduledFlush();
       }
 
       if (streamState.tokenLimitBlocked && !streamState.accumulatedText.trim()) {

@@ -22,7 +22,9 @@ export function GalacticBackdrop() {
       "(prefers-reduced-motion: reduce)"
     ).matches;
 
+    const FRAME_INTERVAL_MS = 42; // ~24fps calm star drift to keep device cool
     let animId = 0;
+    let lastFrameTime = 0;
     let width = 0;
     let height = 0;
     let stars: Star[] = [];
@@ -30,14 +32,14 @@ export function GalacticBackdrop() {
     const initStars = () => {
       width = window.innerWidth;
       height = window.innerHeight;
-      const dpr = Math.min(window.devicePixelRatio || 1, 2);
-      canvas.width = width * dpr;
-      canvas.height = height * dpr;
+      const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+      canvas.width = Math.floor(width * dpr);
+      canvas.height = Math.floor(height * dpr);
       canvas.style.width = `${width}px`;
       canvas.style.height = `${height}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      const count = Math.min(180, Math.floor((width * height) / 9500));
+      const count = Math.min(96, Math.floor((width * height) / 14500));
       const palette = [
         "244, 243, 255",
         "185, 225, 255",
@@ -49,12 +51,12 @@ export function GalacticBackdrop() {
         y: Math.random() * height,
         r: Math.random() * 1.35 + 0.35,
         alpha: Math.random() * 0.65 + 0.2,
-        speed: Math.random() * 0.14 + 0.03,
+        speed: Math.random() * 0.28 + 0.06,
         hue: palette[Math.floor(Math.random() * palette.length)],
       }));
     };
 
-    const draw = (t: number) => {
+    const renderFrame = (t: number) => {
       ctx.clearRect(0, 0, width, height);
 
       for (const s of stars) {
@@ -69,22 +71,55 @@ export function GalacticBackdrop() {
           ? 1
           : 0.78 + 0.22 * Math.sin(t * 0.0014 + s.x * 0.05);
         ctx.fillStyle = `rgba(${s.hue}, ${(s.alpha * twinkle).toFixed(3)})`;
-        ctx.beginPath();
-        ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
-        ctx.fill();
+        if (s.r < 0.85) {
+          const size = s.r * 2;
+          ctx.fillRect(s.x - s.r, s.y - s.r, size, size);
+        } else {
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
       }
+    };
 
+    const draw = (t: number) => {
+      if (document.hidden) {
+        animId = 0;
+        return;
+      }
+      if (lastFrameTime === 0 || t - lastFrameTime >= FRAME_INTERVAL_MS) {
+        lastFrameTime = t;
+        renderFrame(t);
+      }
       if (!reducedMotion) {
         animId = window.requestAnimationFrame(draw);
       }
     };
 
+    const handleVisibilityChange = () => {
+      if (document.hidden) {
+        if (animId) {
+          window.cancelAnimationFrame(animId);
+          animId = 0;
+        }
+      } else if (!reducedMotion && !animId) {
+        lastFrameTime = 0;
+        animId = window.requestAnimationFrame(draw);
+      }
+    };
+
     initStars();
-    animId = window.requestAnimationFrame(draw);
+    if (reducedMotion) {
+      renderFrame(0);
+    } else if (!document.hidden) {
+      animId = window.requestAnimationFrame(draw);
+    }
 
     window.addEventListener("resize", initStars);
+    document.addEventListener("visibilitychange", handleVisibilityChange);
     return () => {
       window.removeEventListener("resize", initStars);
+      document.removeEventListener("visibilitychange", handleVisibilityChange);
       if (animId) window.cancelAnimationFrame(animId);
     };
   }, []);

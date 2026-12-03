@@ -1,4 +1,4 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { memo, useEffect, useState, type ReactNode } from "react";
 import Markdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import {
@@ -39,7 +39,11 @@ function buildSandboxedDocument(language: string, code: string): string {
   return code;
 }
 
-function CodeBlock({ language, code, isStreaming }: CodeBlockProps) {
+const CodeBlock = memo(function CodeBlock({
+  language,
+  code,
+  isStreaming,
+}: CodeBlockProps) {
   const [copied, setCopied] = useState(false);
   const canPreview =
     language === "svg" ||
@@ -251,7 +255,7 @@ function CodeBlock({ language, code, isStreaming }: CodeBlockProps) {
       )}
     </>
   );
-}
+});
 
 function isSafeHref(href?: string): boolean {
   if (!href) return false;
@@ -268,7 +272,7 @@ interface MarkdownRendererProps {
   isStreaming?: boolean;
 }
 
-export function MarkdownRenderer({
+export const MarkdownRenderer = memo(function MarkdownRenderer({
   content,
   isStreaming = false,
 }: MarkdownRendererProps) {
@@ -315,4 +319,4 @@ export function MarkdownRenderer({
       </Markdown>
     </div>
   );
-}
+});
