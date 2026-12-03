@@ -2,6 +2,23 @@ export type ThinkingLevelMode = "LOW" | "HIGH" | "XHIGH";
 
 export type BuxModelId = "arpit" | "sulav" | "khali" | "bonish" | "uday";
 
+export type VoiceName = "Kore" | "Puck" | "Charon" | "Fenrir" | "Zephyr";
+
+export interface VoiceOptionMeta {
+  id: VoiceName;
+  label: string;
+  gender: "Woman" | "Man";
+  style: string;
+}
+
+export const VOICE_OPTIONS: VoiceOptionMeta[] = [
+  { id: "Kore", label: "Luna", gender: "Woman", style: "Calm & clear" },
+  { id: "Zephyr", label: "Aria", gender: "Woman", style: "Warm & bright" },
+  { id: "Puck", label: "Leo", gender: "Man", style: "Friendly & lively" },
+  { id: "Charon", label: "Atlas", gender: "Man", style: "Deep & steady" },
+  { id: "Fenrir", label: "Orion", gender: "Man", style: "Bold & crisp" },
+];
+
 export interface WalletQuotaState {
   tokenBalance: number;
   quotaDate: string;
@@ -49,6 +66,7 @@ export interface ChatMessage {
   redirectReason?: string;
   attachmentsSummary?: string;
   groundingSources?: GroundingSource[];
+  searchQueries?: string[];
   learnedTopic?: string;
   createdAt: number;
 }
@@ -78,6 +96,9 @@ export interface UserSettings {
   preferredThinkingLevel: ThinkingLevelMode;
   autoLearn: boolean;
   enableSearch: boolean;
+  voiceAnswerEnabled: boolean;
+  voiceName: VoiceName;
+  voiceAutoSend: boolean;
 }
 
 export interface AuthUserInfo {

@@ -111,14 +111,24 @@ export function KnowledgeModal({
         headers,
         body: JSON.stringify({ rawText: rawNotes }),
       });
-      const data = (await res.json()) as {
+      const rawTextBody = await res.text();
+      let data: {
         memories?: Array<{
           category: MemoryCategory;
           topic: string;
           content: string;
         }>;
         error?: string;
-      };
+      } = {};
+      try {
+        data = JSON.parse(rawTextBody);
+      } catch {
+        data = {
+          error: /<!doctype|<html/i.test(rawTextBody)
+            ? `Distill service temporarily unavailable (HTTP ${res.status}).`
+            : rawTextBody.slice(0, 200) || "Failed to distill notes.",
+        };
+      }
       if (!res.ok) {
         throw new Error(data.error || "Failed to distill notes.");
       }

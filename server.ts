@@ -7,6 +7,8 @@ import {
   distillMemoriesEngine,
   extractFriendlyGeminiError,
   runChatStream,
+  synthesizeSpeechEngine,
+  transcribeAndUnderstandVoiceEngine,
   validateAndPrepareChat,
   type ChatRequestBody,
 } from "./server-engine.ts";
@@ -131,6 +133,63 @@ async function startServer() {
     } catch (error) {
       const info = extractFriendlyGeminiError(error);
       console.error("[BuRo3 /api/memories/distill] Request failed:", info.status, info.message);
+      const safeStatus =
+        info.status >= 502 && info.status <= 504 ? 500 : info.status || 500;
+      res.status(safeStatus).json({ error: info.message });
+    }
+  });
+
+  app.post("/api/voice/understand", async (req, res) => {
+    try {
+      const { audioBase64, mimeType, hintTranscript } = req.body as {
+        audioBase64?: string;
+        mimeType?: string;
+        hintTranscript?: string;
+      };
+      if (
+        (!audioBase64 || typeof audioBase64 !== "string") &&
+        (!hintTranscript || !hintTranscript.trim())
+      ) {
+        res.status(400).json({ error: "No voice audio provided." });
+        return;
+      }
+
+      const result = await transcribeAndUnderstandVoiceEngine({
+        audioBase64: audioBase64 || "",
+        mimeType: mimeType || "audio/webm",
+        hintTranscript,
+      });
+      res.json(result);
+    } catch (error) {
+      const info = extractFriendlyGeminiError(error);
+      console.error("[BuRo3 /api/voice/understand] Failed:", info.status, info.message);
+      const safeStatus =
+        info.status >= 502 && info.status <= 504 ? 500 : info.status || 500;
+      res.status(safeStatus).json({ error: info.message });
+    }
+  });
+
+  app.post("/api/tts", async (req, res) => {
+    try {
+      const { text, voiceName, buxModel } = req.body as {
+        text?: string;
+        voiceName?: string;
+        buxModel?: string;
+      };
+      if (!text || typeof text !== "string" || !text.trim()) {
+        res.status(400).json({ error: "Text is required for voice synthesis." });
+        return;
+      }
+
+      const result = await synthesizeSpeechEngine({
+        text,
+        voiceName,
+        buxModel,
+      });
+      res.json(result);
+    } catch (error) {
+      const info = extractFriendlyGeminiError(error);
+      console.error("[BuRo3 /api/tts] Failed:", info.status, info.message);
       const safeStatus =
         info.status >= 502 && info.status <= 504 ? 500 : info.status || 500;
       res.status(safeStatus).json({ error: info.message });

@@ -1,6 +1,11 @@
 import { useEffect, useState } from "react";
 import { LogIn, LogOut, Settings2, X } from "lucide-react";
-import type { AuthUserInfo, ThinkingLevelMode, UserSettings } from "../types";
+import {
+  VOICE_OPTIONS,
+  type AuthUserInfo,
+  type ThinkingLevelMode,
+  type UserSettings,
+} from "../types";
 
 interface SettingsModalProps {
   open: boolean;
@@ -188,6 +193,57 @@ export function SettingsModal({
                 className="h-4 w-4 accent-[#a98bff]"
               />
             </label>
+
+            <label className="flex cursor-pointer items-center justify-between rounded-xl border border-[#99a0ff]/14 bg-[#11152c] px-4 py-3">
+              <div>
+                <div className="text-sm font-medium text-white">
+                  Auto-Send Voice Recognition
+                </div>
+                <div className="text-xs text-[#8f93b6]">
+                  Automatically send your spoken message after voice understanding completes.
+                </div>
+              </div>
+              <input
+                type="checkbox"
+                checked={Boolean(draft.voiceAutoSend)}
+                onChange={(e) =>
+                  setDraft((d) => ({
+                    ...d,
+                    voiceAutoSend: e.target.checked,
+                  }))
+                }
+                className="h-4 w-4 accent-[#79e4ff]"
+              />
+            </label>
+          </div>
+
+          <div>
+            <label className="mb-1.5 block text-xs font-medium text-[#c5c7e2]">
+              Sound Voice
+            </label>
+            <div className="grid grid-cols-2 gap-2 sm:grid-cols-5">
+              {VOICE_OPTIONS.map((v, idx) => (
+                <button
+                  key={v.id}
+                  type="button"
+                  onClick={() =>
+                    setDraft((d) => ({ ...d, voiceName: v.id }))
+                  }
+                  className={`rounded-xl border px-2 py-2 text-center transition-colors ${
+                    (draft.voiceName || "Kore") === v.id
+                      ? "border-[#79e4ff]/65 bg-[#19264e] text-[#79e4ff]"
+                      : "border-[#99a0ff]/14 bg-[#11152c] text-[#a6a8c4] hover:border-[#99a0ff]/35 hover:text-white"
+                  }`}
+                >
+                  <div className="text-xs font-semibold">
+                    {idx + 1}. {v.label}
+                  </div>
+                  <div className="mt-0.5 text-[10px] opacity-80">
+                    {v.gender}
+                  </div>
+                </button>
+              ))}
+            </div>
           </div>
 
           <div>

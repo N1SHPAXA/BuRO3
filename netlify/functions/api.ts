@@ -2,6 +2,8 @@ import {
   distillMemoriesEngine,
   extractFriendlyGeminiError,
   runChatStream,
+  synthesizeSpeechEngine,
+  transcribeAndUnderstandVoiceEngine,
   validateAndPrepareChat,
   type ChatRequestBody,
 } from "../../server-engine.ts";
@@ -138,6 +140,87 @@ export default async function handler(req: Request): Promise<Response> {
     } catch (err) {
       const info = extractFriendlyGeminiError(err);
       console.error("[BuRo3 Netlify /api/memories/distill] Failed:", info.status, info.message);
+      const safeStatus =
+        info.status >= 502 && info.status <= 504 ? 500 : info.status || 500;
+      return Response.json({ error: info.message }, { status: safeStatus });
+    }
+  }
+
+  if (apiPath === "/api/voice/understand" && method === "POST") {
+    let body: {
+      audioBase64?: string;
+      mimeType?: string;
+      hintTranscript?: string;
+    };
+    try {
+      body = (await req.json()) as {
+        audioBase64?: string;
+        mimeType?: string;
+        hintTranscript?: string;
+      };
+    } catch {
+      return Response.json(
+        { error: "Invalid JSON request payload." },
+        { status: 400 }
+      );
+    }
+
+    if (
+      (!body.audioBase64 || typeof body.audioBase64 !== "string") &&
+      (!body.hintTranscript || !body.hintTranscript.trim())
+    ) {
+      return Response.json(
+        { error: "No voice audio provided." },
+        { status: 400 }
+      );
+    }
+
+    try {
+      const result = await transcribeAndUnderstandVoiceEngine({
+        audioBase64: body.audioBase64 || "",
+        mimeType: body.mimeType || "audio/webm",
+        hintTranscript: body.hintTranscript,
+      });
+      return Response.json(result);
+    } catch (err) {
+      const info = extractFriendlyGeminiError(err);
+      const safeStatus =
+        info.status >= 502 && info.status <= 504 ? 500 : info.status || 500;
+      return Response.json({ error: info.message }, { status: safeStatus });
+    }
+  }
+
+  if (apiPath === "/api/tts" && method === "POST") {
+    let body: { text?: string; voiceName?: string; buxModel?: string };
+    try {
+      body = (await req.json()) as {
+        text?: string;
+        voiceName?: string;
+        buxModel?: string;
+      };
+    } catch {
+      return Response.json(
+        { error: "Invalid JSON request payload." },
+        { status: 400 }
+      );
+    }
+
+    if (!body.text || typeof body.text !== "string" || !body.text.trim()) {
+      return Response.json(
+        { error: "Text is required for voice synthesis." },
+        { status: 400 }
+      );
+    }
+
+    try {
+      const result = await synthesizeSpeechEngine({
+        text: body.text,
+        voiceName: body.voiceName,
+        buxModel: body.buxModel,
+      });
+      return Response.json(result);
+    } catch (err) {
+      const info = extractFriendlyGeminiError(err);
       const safeStatus =
         info.status >= 502 && info.status <= 504 ? 500 : info.status || 500;
       return Response.json({ error: info.message }, { status: safeStatus });

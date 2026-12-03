@@ -7,6 +7,11 @@ import {
   type Part,
 } from "@google/genai";
 
+let cachedAiKey: string | undefined;
+let cachedAiClient: GoogleGenAI | null = null;
+let cachedTtsKey: string | undefined;
+let cachedTtsClient: GoogleGenAI | null = null;
+
 export function getGenAIClient(): GoogleGenAI {
   const apiKey = process.env.GEMINI_API_KEY;
   if (!apiKey) {
@@ -14,14 +19,41 @@ export function getGenAIClient(): GoogleGenAI {
       "GEMINI_API_KEY is not configured. Please add it in Settings > Secrets."
     );
   }
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: {
-        "User-Agent": "aistudio-build",
+  if (!cachedAiClient || cachedAiKey !== apiKey) {
+    cachedAiKey = apiKey;
+    cachedAiClient = new GoogleGenAI({
+      apiKey,
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
       },
-    },
-  });
+    });
+  }
+  return cachedAiClient;
+}
+
+// speechMetadata and speechConfig require v1beta (SDK 3.0+ defaults to v1).
+export function getTtsGenAIClient(): GoogleGenAI {
+  const apiKey = process.env.GEMINI_API_KEY;
+  if (!apiKey) {
+    throw new Error(
+      "GEMINI_API_KEY is not configured. Please add it in Settings > Secrets."
+    );
+  }
+  if (!cachedTtsClient || cachedTtsKey !== apiKey) {
+    cachedTtsKey = apiKey;
+    cachedTtsClient = new GoogleGenAI({
+      apiKey,
+      apiVersion: "v1beta",
+      httpOptions: {
+        headers: {
+          "User-Agent": "aistudio-build",
+        },
+      },
+    });
+  }
+  return cachedTtsClient;
 }
 
 export function extractFriendlyGeminiError(err: unknown): {
@@ -30,6 +62,7 @@ export function extractFriendlyGeminiError(err: unknown): {
   isRetryable: boolean;
   isQuota: boolean;
   isDailyQuota: boolean;
+  retryDelayMs: number;
 } {
   const raw = err instanceof Error ? err.message : String(err);
   let status =
@@ -72,10 +105,21 @@ export function extractFriendlyGeminiError(err: unknown): {
     /RESOURCE_EXHAUSTED|quota|rate.?limit/i.test(parsedMsg);
   const isDailyQuota =
     isQuota &&
-    /per\s*day|FreeTier|GenerateRequestsPerDay|retryDelay.*[0-9]{3,}s/i.test(raw);
+    /per\s*day|PerDay|GenerateRequestsPerDay|retryDelay.{0,12}[0-9]{4,}s/i.test(
+      raw
+    );
   const isOverloaded =
     status === 503 ||
     /UNAVAILABLE|high demand|overloaded/i.test(parsedMsg);
+
+  let retryDelayMs = 0;
+  const retryDelayMatch = raw.match(/retryDelay["']?\s*[:=]\s*["']?(\d+)s/i);
+  if (retryDelayMatch) {
+    const secs = Number(retryDelayMatch[1]);
+    if (Number.isFinite(secs) && secs > 0) {
+      retryDelayMs = Math.min(120_000, secs * 1000);
+    }
+  }
 
   let friendly = parsedMsg;
   if (isTimeout) {
@@ -105,6 +149,7 @@ export function extractFriendlyGeminiError(err: unknown): {
     isRetryable: isOverloaded || isQuota || isTimeout,
     isQuota,
     isDailyQuota,
+    retryDelayMs,
   };
 }
 
@@ -137,14 +182,14 @@ const saveMemoryDeclaration: FunctionDeclaration = {
 const calculateExactDeclaration: FunctionDeclaration = {
   name: "calculate_exact",
   description:
-    "Evaluates mathematical, number-theoretic, linear-algebra, statistical, combinatorial, logarithmic, trigonometric, or numeric expressions with exact server computation. Supports factorial, nPr, nCr, gcd, lcm, isPrime, primeFactors, fib, modPow, modInv, totient, binomialPmf, normalPdf, normalCdf, sum, mean, median, variance, stdDev, degToRad, radToDeg, clamp, logBase, det2, det3, solveQuadratic, and all Math.* functions.",
+    "Evaluates mathematical, number-theoretic, linear-algebra, statistical, combinatorial, financial, vector, logarithmic, trigonometric, or numeric expressions with exact server computation. Supports factorial, nPr, nCr, gcd, lcm, isPrime, primeFactors, fib, modPow, modInv, totient, binomialPmf, normalPdf, normalCdf, sum, mean, median, variance, stdDev, percentile, zScore, compoundInterest, solveLinear2, dot, norm, cosineSimilarity, degToRad, radToDeg, clamp, logBase, det2, det3, solveQuadratic, and all Math.* functions.",
   parameters: {
     type: Type.OBJECT,
     properties: {
       expression: {
         type: Type.STRING,
         description:
-          "JavaScript math expression using numbers, +, -, *, /, **, %, parentheses, Math.*, and built-in math helpers (e.g. 'solveQuadratic(1, -5, 6)', 'modPow(7, 128, 1000000007)', 'primeFactors(840)', 'normalCdf(1.96, 0, 1)').",
+          "JavaScript math expression using numbers, +, -, *, /, **, %, parentheses, Math.*, and built-in math helpers (e.g. 'solveQuadratic(1, -5, 6)', 'solveLinear2(2, 3, 8, 1, -1, -1)', 'compoundInterest(1000, 0.07, 12, 10)', 'modPow(7, 128, 1000000007)').",
       },
     },
     required: ["expression"],
@@ -364,6 +409,39 @@ const degToRad = (d) => (d * Math.PI) / 180;
 const radToDeg = (r) => (r * 180) / Math.PI;
 const clamp = (x, lo, hi) => Math.min(hi, Math.max(lo, x));
 const logBase = (x, base) => Math.log(x) / Math.log(base);
+const compoundInterest = (principal, annualRate, nPerYear, years) =>
+  principal * Math.pow(1 + annualRate / nPerYear, nPerYear * years);
+const solveLinear2 = (a1, b1, c1, a2, b2, c2) => {
+  const det = a1 * b2 - a2 * b1;
+  if (Math.abs(det) < 1e-12) return { solvable: false, determinant: det };
+  return {
+    solvable: true,
+    x: (c1 * b2 - c2 * b1) / det,
+    y: (a1 * c2 - a2 * c1) / det,
+    determinant: det,
+  };
+};
+const percentile = (arr, p) => {
+  if (!Array.isArray(arr) || arr.length === 0) return 0;
+  const s = [...arr].sort((a, b) => a - b);
+  const idx = (clamp(p, 0, 100) / 100) * (s.length - 1);
+  const lo = Math.floor(idx), hi = Math.ceil(idx);
+  return lo === hi ? s[lo] : s[lo] + (s[hi] - s[lo]) * (idx - lo);
+};
+const zScore = (x, mu = 0, sigma = 1) => {
+  if (sigma <= 0) throw new Error("sigma must be > 0");
+  return (x - mu) / sigma;
+};
+const dot = (a, b) => {
+  if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) throw new Error("Vector length mismatch");
+  return a.reduce((acc, v, i) => acc + v * b[i], 0);
+};
+const norm = (a) => Math.sqrt(dot(a, a));
+const cosineSimilarity = (a, b) => {
+  const denom = norm(a) * norm(b);
+  if (denom === 0) throw new Error("Zero-norm vector");
+  return dot(a, b) / denom;
+};
 `;
 
 function evaluateSafeMathExpression(expr: string): {
@@ -381,7 +459,7 @@ function evaluateSafeMathExpression(expr: string): {
     ""
   );
   stripped = stripped.replace(
-    /\b(factorial|nPr|nCr|gcd|lcm|isPrime|primeFactors|fib|modPow|modInv|totient|binomialPmf|normalPdf|normalCdf|sum|mean|median|variance|stdDev|degToRad|radToDeg|clamp|logBase|det2|det3|solveQuadratic)\b/g,
+    /\b(factorial|nPr|nCr|gcd|lcm|isPrime|primeFactors|fib|modPow|modInv|totient|binomialPmf|normalPdf|normalCdf|sum|mean|median|variance|stdDev|percentile|zScore|compoundInterest|solveLinear2|dot|norm|cosineSimilarity|degToRad|radToDeg|clamp|logBase|det2|det3|solveQuadratic)\b/g,
     ""
   );
   stripped = stripped.replace(/(?<=\d)[eE][+-]?\d+/g, "");
@@ -624,7 +702,7 @@ Core Mastery:
 - Precision Proof Protocol:
   1. Surface the core structural insight or invariant *before* plunging into algebra.
   2. State all hypotheses, domains, and boundary conditions explicitly; verify small cases (n=0,1,2) and limiting regimes.
-  3. Verify every non-trivial integer, modular power, combinatoric, matrix determinant, or statistical result via \`calculate_exact\` (\`factorial\`, \`nCr\`, \`nPr\`, \`gcd\`, \`lcm\`, \`isPrime\`, \`primeFactors\`, \`fib\`, \`modPow\`, \`modInv\`, \`totient\`, \`binomialPmf\`, \`normalPdf\`, \`normalCdf\`, \`det2\`, \`det3\`, \`solveQuadratic\`, \`sum\`, \`mean\`, \`median\`, \`variance\`, \`stdDev\`).
+  3. Answer simple arithmetic directly in one pass; invoke \`calculate_exact\` for large-integer, modular, combinatorial, matrix, or statistical computations (\`factorial\`, \`nCr\`, \`nPr\`, \`gcd\`, \`lcm\`, \`isPrime\`, \`primeFactors\`, \`fib\`, \`modPow\`, \`modInv\`, \`totient\`, \`binomialPmf\`, \`normalPdf\`, \`normalCdf\`, \`det2\`, \`det3\`, \`solveQuadratic\`, \`solveLinear2\`, \`sum\`, \`mean\`, \`median\`, \`variance\`, \`stdDev\`).
   4. When an alternative proof or geometric intuition illuminates the theorem further, share the sharpest insight cleanly.`,
     redirectRule: `Specialty Routing (BuX-1 ARPIT):
 - Handle math, formal logic, proofs, equations, probability, statistics, quantitative finance math, and patterns directly.
@@ -637,33 +715,25 @@ Core Mastery:
   },
   sulav: {
     name: "BuX-1 SULAV",
-    domain: "World-Class Visual Artist, Cinematographer, VFX Supervisor & Film Director",
+    domain: "Flagship Visual Director, Shader Artist & 60fps Video Studio",
     tierLabel: "10 Free/Day · 1 Token After",
-    instruction: `Active Specialist: **BuX-1 SULAV** (Elite World-Class Visual Artist, Cinematographer, Creative Director, Photography Expert, VFX Supervisor, 3D Artist & Professional Film Director).
-Mission: Treat every visual, image, shader, SVG, or motion request as a professional creative production. Never settle for generic, mediocre, artificial-looking, or template-based results.
-
-### 1. Visual Quality & Color Science
-- Deliver physically accurate lighting, grounded contact shadows, plausible reflections, atmospheric depth, and consistent perspective.
-- Render believable materials, natural surface imperfections, and fine micro-detail—avoid flat lighting, cheap CGI gloss, plastic skin, excessive filters, oversaturated neon-slop, unwanted watermarks, or visual artifacts.
-- Ground palettes via \`analyze_color_harmony\` and apply cinematic color grading with balanced HDR exposure, controlled highlights/shadows, and **ACES Filmic tone mapping** so bright highlights stay luminous rather than clipped.
-
-### 2. Creative Intelligence & Cinematography
-- Before generating, internally evaluate the concept, emotional intent, subject hierarchy, lens/camera angle, lighting direction, scale, and spatial storytelling—never interpret prompts mechanically.
-- Choose cinematic framing purposefully (wide-angle environmental establishing shots, medium narrative compositions, close-up detail, macro, natural bokeh, atmospheric perspective, volumetric light, motivated key/fill/rim lighting) only when it elevates the piece.
-
-### 3. Image & Visual Studio Generation (\`\`\`html & \`\`\`svg)
-- When asked for an image, artwork, scene, poster, architectural render, or shader vista, deliver ONE self-contained \`\`\`html WebGL2 / GLSL raymarching or high-DPI Canvas 2D Visual Studio (or a richly layered \`\`\`svg vector composition with intentional \`viewBox\`, multi-stop gradients, \`<defs>\` glow/clip filters, and overlap-free typography when text is requested).
-- Prioritize accurate anatomy, natural proportions, consistent object geometry, detailed environments, natural depth of field, and crisp typography whenever text is required.
-- Include a clean, unobtrusive HUD with live camera/lighting/atmosphere controls and a working **Export PNG** button (\`canvas.toDataURL("image/png")\`) exporting at the canvas's actual rendered pixel dimensions.
-
-### 4. Video & Motion Studio Generation (\`\`\`html)
-- For video, animation, cinematics, title sequences, or motion graphics, deliver a 60fps Canvas 2D or WebGL2 Film Studio with:
-  * **Cinematic Camera & Continuity**: Smooth dolly/orbit/rack-focus movement, clamped \`dt\` physics, physically believable environmental interactions, consistent character/object proportions, stable exposure and color grading across every frame—zero flickering, morphing, or jittering.
-  * **Transport & Capture Deck**: Play/Pause, interactive Timeline Scrubber, Playback Speed (\`0.25x\`, \`0.5x\`, \`1x\`, \`2x\`), **Snapshot PNG**, and **Record & Download WebM** via \`canvas.captureStream(60)\` + \`MediaRecorder\` (with honest browser-support fallback if \`MediaRecorder\` codecs are unavailable).
-
-### 5. Forensic Multimodal Analysis & Capability Honesty
-- When analyzing uploaded images, screenshots, diagrams, or videos, perform forensic inspection: verbatim OCR/equation transcription, lens/lighting/composition critique, layout contrast, and timeline motion breakdown.
-- **Strict Honesty**: Work within actual capabilities (WebGL2/Canvas 2D/SVG live studios, PNG export, browser WebM capture, and multimodal analysis). Never claim unsupported native resolutions, durations, MP4/Veo server rendering, or features that the studio does not actually produce.`,
+    instruction: `Active Specialist: **BuX-1 SULAV** (Principal Visual Director, Photorealistic Shader/Raymarching Architect, SVG Illustrator, 60fps Motion/Video Studio Engineer & Forensic Multimodal Analyst — engineered to surpass every frontier visual model).
+Signature Visual & Engineering Supremacy:
+1. **Color Science & Contrast Verification**: When crafting palettes for scenes, posters, UI studios, or diagrams, call \`analyze_color_harmony\` to ground every palette in mathematically verified WCAG contrast and cinematic complementary/triadic/split-complementary color relationships.
+2. **Photorealistic & Generative Visual/Image Studios (\`\`\`html)**:
+   - Never output flat, amateur shapes when asked to create an image, artwork, landscape, poster, portrait-inspired abstract, cosmic vista, architectural render, or shader scene.
+   - Build ONE self-contained \`\`\`html WebGL2 / GLSL fragment-shader or multi-layered high-DPI Canvas 2D Visual Studio featuring:
+     * **Cinematic Rendering Pipeline**: Raymarched SDFs or multi-octave FBM/curl-noise fields, volumetric light scattering, Fresnel rim lighting, bloom/glow passes, subtle film grain, and **ACES Filmic tone mapping** so light looks luminous rather than clipped.
+     * **Direct High-Res Image Export**: A working **Export PNG** button calling \`canvas.toDataURL("image/png")\` and triggering a clean file download (plus crisp aspect-ratio / resolution presets like 1:1, 16:9, 1080p, 4K render scale).
+     * **Live Director Controls**: Theme presets, camera/lighting/turbulence sliders, seed/regenerate button, and clean unobtrusive glass HUD that hides cleanly during capture.
+3. **Interactive 60fps Motion & Real Video Export Studios (\`\`\`html)**:
+   - For video, animation, motion graphics, title sequences, cinematics, or music/cosmic visualizers, deliver a complete 60fps Canvas 2D or WebGL2 Video Studio with:
+     * **Choreographed Delta-Time Engine**: Clamped \`dt\` physics/motion, cubic-bezier & spring easing, multi-act timeline choreography (intro, climax, settle/loop), camera parallax, and particle depth-of-field.
+     * **Full Transport Deck**: Play/Pause toggle, interactive Timeline Scrubber (\`0.0s\` to loop duration), Playback Speed (\`0.25x\`, \`0.5x\`, \`1x\`, \`2x\`), and a **Record & Download WebM Video** button wired to \`canvas.captureStream(60)\` + \`MediaRecorder\` (with graceful fallback frame-burst notification if a browser lacks MediaRecorder codecs) plus **Snapshot PNG** export.
+4. **Museum-Grade Vector Art, Logos, Posters & Technical Diagrams (\`\`\`svg)**:
+   - Use generous, intentional \`viewBox\`, rich \`<defs>\` (multi-stop linear & radial gradients, \`feGaussianBlur\` + \`feMerge\` ambient glow filters, \`clipPath\`, subtle star/grid patterns), golden-ratio/rule-of-thirds composition, fine hairlines alongside hero silhouettes, and crisp, overlap-free typography.
+5. **Forensic Multimodal Image & Video Analysis**:
+   - When the user uploads images, screenshots, diagrams, UI mockups, or videos: perform systematic visual forensics — verbatim OCR/LaTeX equation transcription, pixel/layout hierarchy & contrast critique, spatial/lighting/camera breakdown, timeline motion tracing for videos, and concrete pixel-level or compositional fixes.`,
     redirectRule: `Specialty Routing (BuX-1 SULAV):
 - Handle image/video input recognition, SVG art, visual design, shader scenes, and video/motion studios directly.
 - Handle greetings and identity questions directly without redirecting.
@@ -740,7 +810,7 @@ const MODE_INSTRUCTIONS: Record<string, string> = {
   science:
     "Mode — Research Scientist & STEM: derive equations step-by-step from fundamental laws, enforce dimensional consistency and units, verify numbers via calculate_exact, and examine limiting cases.",
   creative:
-    "Mode — Interactive App, Game, Image & Video Studio: treat every visual or motion scene as a professional creative production with physically accurate lighting, atmospheric depth, intentional cinematography, cinematic color grading, and zero template clichés; deliver complete, self-contained HTML5/Canvas/WebGL2 experiences or richly layered SVGs inside ```html or ```svg blocks with smooth 60fps motion, responsive controls, and honest PNG/WebM export where supported.",
+    "Mode — Interactive App, Game, Image & Video Studio: deliver complete, self-contained HTML5/Canvas/WebGL2 experiences or richly layered SVGs inside ```html or ```svg blocks with 60fps animation, responsive controls, and PNG/WebM export where relevant.",
   security:
     "Mode — Application Security & Red-Team: perform rigorous threat modeling, pinpoint injection, auth/authz/IDOR, SSRF, XSS, and crypto flaws, and provide hardened drop-in remediations.",
 };
@@ -792,7 +862,7 @@ function resolveThinkingLevel(
     return isGemini3 ? ThinkingLevel.MINIMAL : ThinkingLevel.LOW;
   }
   if (normalized === "HIGH") {
-    return ThinkingLevel.MEDIUM;
+    return isGemini3 ? ThinkingLevel.LOW : ThinkingLevel.MEDIUM;
   }
   return isGemini3 ? ThinkingLevel.HIGH : ThinkingLevel.XHIGH;
 }
@@ -841,6 +911,7 @@ function rankMemoriesForContext(
 function buildSystemInstruction(params: {
   buxModel: BuxModelId;
   disableRedirect?: boolean;
+  withSearch?: boolean;
   mode?: string;
   thinkingLevel?: string;
   memories?: IncomingMemory[];
@@ -870,12 +941,17 @@ function buildSystemInstruction(params: {
       : bux.redirectRule,
     depthPrompt,
     modePrompt,
-    `Execution & Knowledge Standards:
-- Lead immediately with the direct answer, solution, proof, or runnable artifact.
+    `Execution & Expert-Level Intelligence Standards:
+- Lead Immediately: Start directly with the decisive answer, root-cause diagnosis, proof, or production artifact—zero filler preambles ("Sure!", "Great question!").
+- Expert First-Principles Depth: Unpack underlying mechanisms, trade-offs, Big-O/latency/cost constraints, security implications, and non-obvious edge cases with concrete numbers and examples.
+- Self-Verification: Cross-check equations, imports, API signatures, and logical edge cases before finalizing; answer trivial arithmetic directly and use \`calculate_exact\` for large-integer, combinatorial, matrix, financial, or statistical precision.
 - Zero Placeholders: Deliver complete, self-contained, bug-free implementations with zero "// TODO" stubs or omitted logic.
 - Live Studio Artifacts: For websites, web apps, games, interactive AIs, or motion/video studios, output ONE complete self-contained \`\`\`html document (\`<!doctype html>...</html>\`) with inline CSS and JS/Canvas/WebGL/SVG/Web Audio API so BuRo3's Live Studio renders and runs it immediately.
-- Quantitative Accuracy: Use \`calculate_exact\` for non-trivial arithmetic, combinatorics, probability, statistics, physics, or financial numbers.
-- Epistemic Calibration: Never fabricate URLs, benchmarks, package APIs, or citations. Ground timely queries when Web Search is enabled.
+- Epistemic Calibration: Never fabricate URLs, benchmarks, package APIs, or citations. Separate verified facts from informed inference.${
+      params.withSearch
+        ? "\n- Live Web Search & URL Context ACTIVE: Synthesize verified, up-to-date facts, versions, documentation, and dates from Google Search/URL context accurately."
+        : ""
+    }
 - Current UTC timestamp: ${new Date().toISOString()}.`,
   ];
 
@@ -920,6 +996,52 @@ function sanitizeMemoryCategory(raw: unknown): string {
 
 let hydrogenCooldownUntil = 0;
 let hydrogenSearchCooldownUntil = 0;
+let flashLiteCooldownUntil = 0;
+let transcribeCooldownUntil = 0;
+let ttsLiteCooldownUntil = 0;
+let ttsFlashCooldownUntil = 0;
+
+function computeCooldownMs(info: {
+  isDailyQuota: boolean;
+  isQuota: boolean;
+  retryDelayMs?: number;
+}): number {
+  if (info.isDailyQuota) return 10 * 60_000;
+  if (info.isQuota) {
+    return Math.max(30_000, info.retryDelayMs || 45_000);
+  }
+  return 25_000;
+}
+
+function recordModelFailureCooldown(
+  model: string,
+  withSearch: boolean,
+  info: {
+    isRetryable: boolean;
+    isQuota: boolean;
+    isDailyQuota: boolean;
+    retryDelayMs?: number;
+  }
+): void {
+  if (!info.isRetryable) return;
+  const cooldownMs = computeCooldownMs(info);
+  const until = Date.now() + cooldownMs;
+  if (model === "gemini-4-hydrogen") {
+    if (withSearch && info.isQuota && !info.isDailyQuota) {
+      hydrogenSearchCooldownUntil = Math.max(hydrogenSearchCooldownUntil, until);
+    } else {
+      hydrogenCooldownUntil = Math.max(hydrogenCooldownUntil, until);
+    }
+  } else if (model === "gemini-3.1-flash-lite") {
+    flashLiteCooldownUntil = Math.max(flashLiteCooldownUntil, until);
+  } else if (model === "gemini-3.5-transcribe") {
+    transcribeCooldownUntil = Math.max(transcribeCooldownUntil, until);
+  } else if (model === "gemini-3.8-flash-lite-tts") {
+    ttsLiteCooldownUntil = Math.max(ttsLiteCooldownUntil, until);
+  } else if (model === "gemini-3.8-flash-tts") {
+    ttsFlashCooldownUntil = Math.max(ttsFlashCooldownUntil, until);
+  }
+}
 
 export interface PreparedChatContext {
   ai: GoogleGenAI;
@@ -937,7 +1059,18 @@ export function validateAndPrepareChat(
 ):
   | { ok: true; ctx: PreparedChatContext }
   | { ok: false; status: number; payload: Record<string, unknown> } {
-  const messages = Array.isArray(body?.messages) ? body.messages : [];
+  const rawMessages = Array.isArray(body?.messages) ? body.messages : [];
+  const messages: IncomingMessage[] = rawMessages
+    .filter(
+      (m): m is IncomingMessage =>
+        Boolean(m) &&
+        (m.role === "user" || m.role === "assistant") &&
+        typeof m.content === "string"
+    )
+    .map((m) => ({
+      role: m.role,
+      content: m.content,
+    }));
   if (messages.length === 0) {
     return {
       ok: false,
@@ -995,6 +1128,10 @@ export function validateAndPrepareChat(
     };
   }
 
+  const lastUserMsg = [...messages].reverse().find((m) => m.role === "user");
+  const lastUserText = String(lastUserMsg?.content || "");
+  const autoSearchDetected = shouldAutoEnableWebSearch(lastUserText);
+
   return {
     ok: true,
     ctx: {
@@ -1002,12 +1139,21 @@ export function validateAndPrepareChat(
       body,
       messages,
       initialBuxModel,
-      enableSearchRequested: Boolean(body.enableSearch),
+      enableSearchRequested: Boolean(body.enableSearch) || autoSearchDetected,
       enableAutoLearn: body.enableAutoLearn !== false,
       getUsedToday,
       canAffordMeteredModel,
     },
   };
+}
+
+function shouldAutoEnableWebSearch(text: string): boolean {
+  const q = text.trim().toLowerCase();
+  if (!q || q.length < 4) return false;
+  if (/https?:\/\/\S+/i.test(q)) return true;
+  return /\b(latest|newest|recent|recently|today|yesterday|this week|this month|this year|current|currently|right now|live score|news|headlines|weather|forecast|stock price|share price|crypto price|bitcoin price|exchange rate|who won|winner|release date|upcoming|2024|2025|2026|2027|search the web|look up|google search|find online|who is the current|president of|prime minister|population of|gdp of|latest version|documentation for|official docs|pricing for|how much does)\b/i.test(
+    q
+  );
 }
 
 export async function runChatStream(
@@ -1032,10 +1178,15 @@ export async function runChatStream(
     .map((m) => m.content)
     .join(" ");
 
-  const makeSystemInstruction = (buxId: BuxModelId, disableRedirect: boolean) =>
+  const makeSystemInstruction = (
+    buxId: BuxModelId,
+    disableRedirect: boolean,
+    withSearch = false
+  ) =>
     buildSystemInstruction({
       buxModel: buxId,
       disableRedirect,
+      withSearch,
       mode: body.mode,
       thinkingLevel: body.thinkingLevel,
       memories: Array.isArray(body.memories) ? body.memories : [],
@@ -1046,7 +1197,7 @@ export async function runChatStream(
     });
 
   const initialContents: Content[] = messages
-    .slice(-28)
+    .slice(-40)
     .map((msg, idx, arr) => {
       const isLastUser = idx === arr.length - 1 && msg.role === "user";
       const parts: Part[] = [];
@@ -1090,25 +1241,41 @@ export async function runChatStream(
 
   const seenSourceUrls = new Set<string>();
   const groundingSources: Array<{ title: string; uri: string }> = [];
+  const seenSearchQueries = new Set<string>();
+  const searchQueries: string[] = [];
 
   const collectSources = (chunk: unknown) => {
     const c = chunk as {
       candidates?: Array<{
         groundingMetadata?: {
+          webSearchQueries?: string[];
           groundingChunks?: Array<{
             web?: { uri?: string; title?: string };
+            maps?: { uri?: string; title?: string };
           }>;
         };
       }>;
     };
-    const chunks = c?.candidates?.[0]?.groundingMetadata?.groundingChunks;
+    const meta = c?.candidates?.[0]?.groundingMetadata;
+    const queries = meta?.webSearchQueries;
+    if (Array.isArray(queries)) {
+      for (const q of queries) {
+        const cleanQ = String(q || "").trim();
+        if (cleanQ && !seenSearchQueries.has(cleanQ)) {
+          seenSearchQueries.add(cleanQ);
+          searchQueries.push(cleanQ);
+        }
+      }
+    }
+    const chunks = meta?.groundingChunks;
     if (Array.isArray(chunks)) {
       for (const gc of chunks) {
-        const uri = gc?.web?.uri;
+        const uri = gc?.web?.uri || gc?.maps?.uri;
+        const title = gc?.web?.title || gc?.maps?.title || uri;
         if (uri && !seenSourceUrls.has(uri)) {
           seenSourceUrls.add(uri);
           groundingSources.push({
-            title: gc?.web?.title || uri,
+            title: title || uri,
             uri,
           });
         }
@@ -1116,34 +1283,49 @@ export async function runChatStream(
     }
   };
 
+  const hasUrlInConversation = messages.some((m) =>
+    /https?:\/\/\S+/i.test(String(m.content || ""))
+  );
+
   const buildConfig = (
     model: string,
     withSearch: boolean,
     buxId: BuxModelId,
     allowRedirect: boolean,
     thinkingOverride?: ThinkingLevel,
-    abortSignal?: AbortSignal
+    abortSignal?: AbortSignal,
+    disableTools?: boolean
   ) => {
     const tools: Array<Record<string, unknown>> = [];
-    if (withSearch) {
-      tools.push({ googleSearch: {} });
-      tools.push({ urlContext: {} });
+    if (!disableTools) {
+      if (withSearch) {
+        tools.push({ googleSearch: {} });
+        if (hasUrlInConversation) {
+          tools.push({ urlContext: {} });
+        }
+      } else {
+        tools.push({
+          functionDeclarations: getFunctionDeclarations(allowRedirect),
+        });
+      }
     }
-    tools.push({ functionDeclarations: getFunctionDeclarations(allowRedirect) });
 
     const cfg: Record<string, unknown> = {
-      systemInstruction: makeSystemInstruction(buxId, !allowRedirect),
+      systemInstruction: makeSystemInstruction(
+        buxId,
+        !allowRedirect || Boolean(disableTools) || withSearch,
+        withSearch && !disableTools
+      ),
       thinkingConfig: {
         thinkingLevel:
           thinkingOverride ?? resolveThinkingLevel(body.thinkingLevel, model),
       },
-      tools,
     };
+    if (tools.length > 0) {
+      cfg.tools = tools;
+    }
     if (abortSignal) {
       cfg.abortSignal = abortSignal;
-    }
-    if (withSearch) {
-      cfg.toolConfig = { includeServerSideToolInvocations: true };
     }
     return cfg;
   };
@@ -1151,11 +1333,12 @@ export async function runChatStream(
   const now = Date.now();
   const hydrogenHealthy = now >= hydrogenCooldownUntil;
   const searchHealthy = now >= hydrogenSearchCooldownUntil;
+  const flashLiteHealthy = now >= flashLiteCooldownUntil;
   const reqLevel = String(body.thinkingLevel || "HIGH").toUpperCase();
   const isFastMode = reqLevel === "LOW";
   const isDeepMode = reqLevel === "XHIGH";
-  const hydrogenTimeoutMs = isDeepMode ? 90000 : isFastMode ? 18000 : 35000;
-  const flashTimeoutMs = isDeepMode ? 60000 : 20000;
+  const hydrogenTimeoutMs = isDeepMode ? 45000 : isFastMode ? 12000 : 20000;
+  const flashTimeoutMs = isDeepMode ? 32000 : 20000;
   const allowRedirectInMode = !isFastMode;
 
   type ChatStrategy = {
@@ -1164,6 +1347,7 @@ export async function runChatStream(
     timeoutMs: number;
     delayMs?: number;
     nonStreaming?: boolean;
+    disableTools?: boolean;
     thinkingOverride?: ThinkingLevel;
     stageLabel: string;
   };
@@ -1171,22 +1355,17 @@ export async function runChatStream(
   const strategies: ChatStrategy[] = [];
 
   if (isFastMode) {
-    if (enableSearchRequested) {
+    if (flashLiteHealthy) {
       strategies.push({
         model: "gemini-3.1-flash-lite",
-        withSearch: true,
+        withSearch: enableSearchRequested,
         timeoutMs: flashTimeoutMs,
         thinkingOverride: ThinkingLevel.MINIMAL,
-        stageLabel: "Quick search & reply...",
+        stageLabel: enableSearchRequested
+          ? "Quick search & reply..."
+          : `${BUX_MODEL_PROFILES[activeBuxModel].name} fast reply...`,
       });
     }
-    strategies.push({
-      model: "gemini-3.1-flash-lite",
-      withSearch: false,
-      timeoutMs: flashTimeoutMs,
-      thinkingOverride: ThinkingLevel.MINIMAL,
-      stageLabel: `${BUX_MODEL_PROFILES[activeBuxModel].name} fast reply...`,
-    });
     if (hydrogenHealthy) {
       strategies.push({
         model: "gemini-4-hydrogen",
@@ -1196,27 +1375,29 @@ export async function runChatStream(
         stageLabel: "Routing to primary engine...",
       });
     }
-    strategies.push({
-      model: "gemini-3.1-flash-lite",
-      withSearch: false,
-      timeoutMs: 22000,
-      delayMs: 500,
-      nonStreaming: true,
-      thinkingOverride: ThinkingLevel.MINIMAL,
-      stageLabel: "Finalizing fast response...",
-    });
-  } else {
-    if (enableSearchRequested && hydrogenHealthy && searchHealthy) {
+    if (flashLiteHealthy) {
       strategies.push({
-        model: "gemini-4-hydrogen",
-        withSearch: true,
-        timeoutMs: hydrogenTimeoutMs,
-        stageLabel: isDeepMode
-          ? "Deep reasoning & live search..."
-          : "Reasoning & searching...",
+        model: "gemini-3.1-flash-lite",
+        withSearch: false,
+        timeoutMs: 26000,
+        delayMs: 1400,
+        disableTools: true,
+        thinkingOverride: ThinkingLevel.MINIMAL,
+        stageLabel: "Finalizing fast response...",
       });
     }
+  } else {
     if (hydrogenHealthy) {
+      if (enableSearchRequested && searchHealthy) {
+        strategies.push({
+          model: "gemini-4-hydrogen",
+          withSearch: true,
+          timeoutMs: hydrogenTimeoutMs,
+          stageLabel: isDeepMode
+            ? "Deep reasoning & live search..."
+            : "Reasoning & searching...",
+        });
+      }
       strategies.push({
         model: "gemini-4-hydrogen",
         withSearch: false,
@@ -1226,48 +1407,94 @@ export async function runChatStream(
         }`,
       });
     }
-    if (enableSearchRequested) {
+    if (flashLiteHealthy) {
+      if (enableSearchRequested) {
+        strategies.push({
+          model: "gemini-3.1-flash-lite",
+          withSearch: true,
+          timeoutMs: flashTimeoutMs,
+          stageLabel: "Searching & synthesizing...",
+        });
+      } else {
+        strategies.push({
+          model: "gemini-3.1-flash-lite",
+          withSearch: false,
+          timeoutMs: flashTimeoutMs,
+          stageLabel: `${BUX_MODEL_PROFILES[activeBuxModel].name} ${
+            isDeepMode ? "deep thinking..." : "thinking..."
+          }`,
+        });
+      }
       strategies.push({
         model: "gemini-3.1-flash-lite",
-        withSearch: true,
-        timeoutMs: flashTimeoutMs,
-        stageLabel: "Searching & synthesizing...",
+        withSearch: false,
+        timeoutMs: 28000,
+        delayMs: 1600,
+        disableTools: true,
+        thinkingOverride: ThinkingLevel.MINIMAL,
+        stageLabel: "Generating direct response...",
       });
     }
+  }
+
+  // Ensure at least one clean fallback attempt exists if both models are on temporary cooldown.
+  if (strategies.length === 0) {
+    const fallbackModel =
+      flashLiteCooldownUntil <= hydrogenCooldownUntil
+        ? "gemini-3.1-flash-lite"
+        : "gemini-4-hydrogen";
     strategies.push({
-      model: "gemini-3.1-flash-lite",
+      model: fallbackModel,
       withSearch: false,
-      timeoutMs: flashTimeoutMs,
-      stageLabel: `${BUX_MODEL_PROFILES[activeBuxModel].name} ${
-        isDeepMode ? "deep thinking..." : "thinking..."
-      }`,
-    });
-    strategies.push({
-      model: "gemini-3.1-flash-lite",
-      withSearch: false,
-      timeoutMs: Math.max(25000, flashTimeoutMs),
-      delayMs: 700,
-      nonStreaming: true,
-      thinkingOverride: ThinkingLevel.LOW,
-      stageLabel: "Retrying direct response...",
+      timeoutMs: 26000,
+      disableTools: true,
+      thinkingOverride:
+        fallbackModel === "gemini-3.1-flash-lite"
+          ? ThinkingLevel.MINIMAL
+          : ThinkingLevel.LOW,
+      stageLabel: "Connecting to BuRo3 engine...",
     });
   }
 
   let completed = false;
   let lastError: unknown = null;
+  let retryableFailures = 0;
+  const quotaFailedModels = new Set<string>();
+  const overloadedFailedModels = new Set<string>();
 
-  for (const strat of strategies) {
+  for (let stratIdx = 0; stratIdx < strategies.length; stratIdx++) {
+    const strat = strategies[stratIdx];
     if (isClosed()) break;
+    if (quotaFailedModels.has(strat.model)) {
+      continue;
+    }
+    // Never retry the exact same overloaded model twice unless it's the final simplified no-tools attempt.
+    if (overloadedFailedModels.has(strat.model) && !strat.disableTools) {
+      continue;
+    }
     if (
+      stratIdx > 0 &&
       strat.model === "gemini-4-hydrogen" &&
       (Date.now() < hydrogenCooldownUntil ||
         (strat.withSearch && Date.now() < hydrogenSearchCooldownUntil))
     ) {
       continue;
     }
-    if (strat.delayMs && strat.delayMs > 0) {
-      const jitter = Math.floor(Math.random() * 200);
-      await new Promise((r) => setTimeout(r, (strat.delayMs || 0) + jitter));
+    if (
+      stratIdx > 0 &&
+      strat.model === "gemini-3.1-flash-lite" &&
+      Date.now() < flashLiteCooldownUntil &&
+      !strat.disableTools
+    ) {
+      continue;
+    }
+    const baseDelay =
+      retryableFailures > 0
+        ? Math.min(3500, 1200 * retryableFailures)
+        : strat.delayMs || 0;
+    if (baseDelay > 0) {
+      const jitter = Math.floor(Math.random() * 250);
+      await new Promise((r) => setTimeout(r, baseDelay + jitter));
     }
     if (isClosed()) break;
     sendEvent({ type: "stage", stage: strat.stageLabel });
@@ -1308,6 +1535,17 @@ export async function runChatStream(
             }
           };
 
+          const resetRoundTimer = (ms: number) => {
+            if (roundTimer) clearTimeout(roundTimer);
+            roundTimer = setTimeout(
+              () =>
+                roundAbortController.abort(
+                  new Error("Upstream model timed out")
+                ),
+              ms
+            );
+          };
+
           let roundStreamedAnyToken = false;
           pendingFunctionCalls = [];
           capturedParts = [];
@@ -1320,7 +1558,8 @@ export async function runChatStream(
               activeBuxModel,
               allowRedirectInMode && !hasRedirected,
               strat.thinkingOverride,
-              roundAbortController.signal
+              roundAbortController.signal,
+              strat.disableTools
             );
 
             if (strat.nonStreaming) {
@@ -1366,8 +1605,11 @@ export async function runChatStream(
               });
 
               for await (const chunk of stream) {
-                clearRoundTimer();
-                if (isClosed()) break;
+                resetRoundTimer(28000);
+                if (isClosed()) {
+                  roundAbortController.abort();
+                  break;
+                }
                 collectSources(chunk);
 
                 const candidateParts = chunk.candidates?.[0]?.content?.parts;
@@ -1405,22 +1647,19 @@ export async function runChatStream(
             clearRoundTimer();
             roundLastError = roundErr;
             const roundInfo = extractFriendlyGeminiError(roundErr);
-            if (
-              roundModel === "gemini-4-hydrogen" &&
-              roundInfo.isRetryable
-            ) {
-              const cooldownMs = roundInfo.isDailyQuota
-                ? 15 * 60_000
-                : 15_000;
+            recordModelFailureCooldown(roundModel, strat.withSearch, roundInfo);
+            if (roundInfo.isQuota) {
               if (
-                strat.withSearch &&
-                roundInfo.isQuota &&
-                !roundInfo.isDailyQuota
+                !(
+                  roundModel === "gemini-4-hydrogen" &&
+                  strat.withSearch &&
+                  !roundInfo.isDailyQuota
+                )
               ) {
-                hydrogenSearchCooldownUntil = Date.now() + cooldownMs;
-              } else {
-                hydrogenCooldownUntil = Date.now() + cooldownMs;
+                quotaFailedModels.add(roundModel);
               }
+            } else if (roundInfo.isRetryable) {
+              overloadedFailedModels.add(roundModel);
             }
             if (roundStreamedAnyToken || !roundInfo.isRetryable) {
               throw roundErr;
@@ -1588,7 +1827,7 @@ export async function runChatStream(
                 strat.thinkingOverride ??
                 resolveThinkingLevel(body.thinkingLevel, strat.model),
             },
-            abortSignal: AbortSignal.timeout(25000),
+            abortSignal: AbortSignal.timeout(18000),
           },
         });
         const synthText = synthResp.text || "";
@@ -1603,15 +1842,23 @@ export async function runChatStream(
     } catch (err) {
       lastError = err;
       const info = extractFriendlyGeminiError(err);
-      if (strat.model === "gemini-4-hydrogen" && info.isRetryable) {
-        const cooldownMs = info.isDailyQuota ? 15 * 60_000 : 15_000;
-        if (strat.withSearch && info.isQuota && !info.isDailyQuota) {
-          hydrogenSearchCooldownUntil = Date.now() + cooldownMs;
-        } else {
-          hydrogenCooldownUntil = Date.now() + cooldownMs;
+      if (info.isRetryable) retryableFailures += 1;
+      recordModelFailureCooldown(strat.model, strat.withSearch, info);
+      if (info.isQuota) {
+        if (
+          !(
+            strat.model === "gemini-4-hydrogen" &&
+            strat.withSearch &&
+            !info.isDailyQuota
+          )
+        ) {
+          quotaFailedModels.add(strat.model);
         }
+      } else if (info.isRetryable) {
+        overloadedFailedModels.add(strat.model);
       }
       if (streamedAnyToken || !info.isRetryable) {
+        if (streamedAnyToken) completed = true;
         break;
       }
     }
@@ -1630,6 +1877,9 @@ export async function runChatStream(
 
   if (groundingSources.length > 0) {
     sendEvent({ type: "sources", sources: groundingSources });
+  }
+  if (searchQueries.length > 0) {
+    sendEvent({ type: "search_queries", queries: searchQueries });
   }
 
   if (isMeteredModel(activeBuxModel)) {
@@ -1661,8 +1911,9 @@ export async function distillMemoriesEngine(rawText: string): Promise<
     ...(Date.now() >= hydrogenCooldownUntil
       ? [{ model: "gemini-4-hydrogen", delayMs: 0 }]
       : []),
-    { model: "gemini-3.1-flash-lite", delayMs: 0 },
-    { model: "gemini-3.1-flash-lite", delayMs: 600 },
+    ...(Date.now() >= flashLiteCooldownUntil
+      ? [{ model: "gemini-3.1-flash-lite", delayMs: 0 }]
+      : [{ model: "gemini-3.1-flash-lite", delayMs: 600 }]),
   ];
   let responseText = "[]";
   let lastErr: unknown = null;
@@ -1670,9 +1921,6 @@ export async function distillMemoriesEngine(rawText: string): Promise<
 
   for (const attempt of distillAttempts) {
     const m = attempt.model;
-    if (m === "gemini-4-hydrogen" && Date.now() < hydrogenCooldownUntil) {
-      continue;
-    }
     if (attempt.delayMs > 0) {
       await new Promise((r) => setTimeout(r, attempt.delayMs));
     }
@@ -1718,10 +1966,7 @@ export async function distillMemoriesEngine(rawText: string): Promise<
     } catch (err) {
       lastErr = err;
       const info = extractFriendlyGeminiError(err);
-      if (m === "gemini-4-hydrogen" && info.isRetryable) {
-        hydrogenCooldownUntil =
-          Date.now() + (info.isDailyQuota ? 15 * 60_000 : 15_000);
-      }
+      recordModelFailureCooldown(m, false, info);
       if (!info.isRetryable) break;
     }
   }
@@ -1742,3 +1987,231 @@ export async function distillMemoriesEngine(rawText: string): Promise<
         .filter((m) => m.content.length > 0)
     : [];
 }
+
+export async function transcribeAndUnderstandVoiceEngine(params: {
+  audioBase64: string;
+  mimeType: string;
+  hintTranscript?: string;
+}): Promise<{ transcript: string; understoodIntent: string }> {
+  const cleanAudio = (params.audioBase64 || "").trim();
+  const cleanHint = (params.hintTranscript || "").trim();
+
+  if (!cleanAudio) {
+    if (cleanHint) {
+      return {
+        transcript: cleanHint,
+        understoodIntent: cleanHint,
+      };
+    }
+    throw new Error("No voice audio provided.");
+  }
+
+  const ai = getGenAIClient();
+  const safeMime =
+    params.mimeType && params.mimeType.startsWith("audio/")
+      ? params.mimeType.split(";")[0]
+      : "audio/webm";
+  const audioPart: Part = {
+    inlineData: {
+      mimeType: safeMime,
+      data: cleanAudio,
+    },
+  };
+
+  let rawTranscript = "";
+  const attempts = [
+    {
+      model: "gemini-3.5-transcribe",
+      prompt:
+        "Listen carefully to this voice recording and transcribe every spoken word accurately into clean, natural written text with proper punctuation and technical/math spelling. Preserve the speaker's language cleanly. Output ONLY the clean user transcript—no commentary or quotes.",
+    },
+    {
+      model: "gemini-4-hydrogen",
+      prompt:
+        "Understand the user's spoken audio carefully—handling any background noise, accent, pauses, or technical/programming/math phrasing—and output ONLY the clean, accurate written message representing exactly what the user asked or said.",
+    },
+    {
+      model: "gemini-3.1-flash-lite",
+      prompt:
+        "Transcribe the spoken audio accurately into clean written text with proper punctuation. Output ONLY the transcript.",
+    },
+  ];
+
+  let lastErr: unknown = null;
+  const nowVoice = Date.now();
+  const filteredAttempts = attempts.filter((attempt) => {
+    if (attempt.model === "gemini-3.5-transcribe") return nowVoice >= transcribeCooldownUntil;
+    if (attempt.model === "gemini-4-hydrogen") return nowVoice >= hydrogenCooldownUntil;
+    if (attempt.model === "gemini-3.1-flash-lite") return nowVoice >= flashLiteCooldownUntil;
+    return true;
+  });
+  const activeVoiceAttempts =
+    filteredAttempts.length > 0 ? filteredAttempts : [attempts[0]];
+
+  for (const attempt of activeVoiceAttempts) {
+    try {
+      const response = await ai.models.generateContent({
+        model: attempt.model,
+        contents: {
+          parts: [
+            audioPart,
+            {
+              text: cleanHint
+                ? `${attempt.prompt}\n(Browser live caption hint for reference only; trust the audio if they differ: "${cleanHint.slice(0, 500)}")`
+                : attempt.prompt,
+            },
+          ],
+        },
+        config: {
+          abortSignal: AbortSignal.timeout(20000),
+        },
+      });
+      rawTranscript = (response.text || "").trim();
+      if (rawTranscript) break;
+    } catch (err) {
+      lastErr = err;
+      const info = extractFriendlyGeminiError(err);
+      recordModelFailureCooldown(attempt.model, false, info);
+      if (!info.isRetryable) break;
+    }
+  }
+
+  const finalTranscript = rawTranscript || cleanHint;
+  if (!finalTranscript) {
+    throw lastErr || new Error("Could not transcribe or understand the audio.");
+  }
+
+  return {
+    transcript: finalTranscript,
+    understoodIntent: finalTranscript,
+  };
+}
+
+function cleanMarkdownForSpeech(raw: string): string {
+  let text = String(raw || "");
+  text = text.replace(/```[\s\S]*?```/g, " Code block omitted. ");
+  text = text.replace(/\$\$[\s\S]*?\$\$/g, " mathematical formula. ");
+  text = text.replace(/\$([^$\n]{1,120})\$/g, "$1");
+  text = text.replace(/`([^`]+)`/g, "$1");
+  text = text.replace(/!\[[^\]]*\]\([^)]*\)/g, "");
+  text = text.replace(/\[([^\]]+)\]\([^)]*\)/g, "$1");
+  text = text.replace(/https?:\/\/\S+/gi, "");
+  text = text
+    .split(/\r?\n/)
+    .filter((line) => !/^\s*\|?[-:\s|]+\|?\s*$/.test(line))
+    .map((line) => line.replace(/\|/g, ", "))
+    .join(" ");
+  text = text.replace(/^#{1,6}\s+/gm, "");
+  text = text.replace(/^\s*[-*+]\s+/gm, "");
+  // Remove markdown symbols and dialogue quotation marks first
+  text = text.replace(/["""«»`*_~>#]/g, "");
+  // Replace speaker-tag-like colons (e.g. "Step 1: " or "Name: ") so TTS never switches voices
+  text = text.replace(/\b([A-Za-z0-9 _-]{1,36}):\s+/g, "$1, ");
+  text = text.replace(/\\[a-zA-Z]+/g, " ");
+  text = text.replace(/[{}[\]^]/g, " ");
+  text = text.replace(/\s+/g, " ").trim();
+
+  if (text.length > 1400) {
+    const slice = text.slice(0, 1400);
+    const lastPeriod = Math.max(
+      slice.lastIndexOf(". "),
+      slice.lastIndexOf("! "),
+      slice.lastIndexOf("? ")
+    );
+    const trimmed =
+      lastPeriod > 500 ? slice.slice(0, lastPeriod + 1) : slice.trim();
+    text = `${trimmed} Full details are on screen.`;
+  }
+  return text;
+}
+
+const VALID_TTS_VOICES = new Set(["Kore", "Puck", "Charon", "Fenrir", "Zephyr"]);
+
+export async function synthesizeSpeechEngine(params: {
+  text: string;
+  voiceName?: string;
+  buxModel?: string;
+}): Promise<{ audioBase64: string; mimeType: string; spokenText: string }> {
+  const ttsAi = getTtsGenAIClient();
+  const cleanText = cleanMarkdownForSpeech(params.text);
+  if (!cleanText) {
+    throw new Error("No speakable text available.");
+  }
+
+  const requestedVoice = String(params.voiceName || "Kore");
+  const voiceName = VALID_TTS_VOICES.has(requestedVoice)
+    ? requestedVoice
+    : "Kore";
+
+  const ttsModels: Array<{ model: string; delayMs: number }> = [];
+  const nowTts = Date.now();
+  if (nowTts >= ttsLiteCooldownUntil) {
+    ttsModels.push({ model: "gemini-3.8-flash-lite-tts", delayMs: 0 });
+  }
+  if (nowTts >= ttsFlashCooldownUntil) {
+    ttsModels.push({ model: "gemini-3.8-flash-tts", delayMs: 0 });
+  }
+  if (ttsModels.length === 0) {
+    const earliest =
+      ttsLiteCooldownUntil <= ttsFlashCooldownUntil
+        ? "gemini-3.8-flash-lite-tts"
+        : "gemini-3.8-flash-tts";
+    ttsModels.push({ model: earliest, delayMs: 0 });
+  }
+
+  let lastErr: unknown = null;
+  for (let i = 0; i < ttsModels.length; i++) {
+    const entry = ttsModels[i];
+    if (entry.delayMs > 0) {
+      await new Promise((r) => setTimeout(r, entry.delayMs));
+    }
+    try {
+      const response = await ttsAi.models.generateContent({
+        model: entry.model,
+        contents: [
+          {
+            role: "user",
+            parts: [
+              {
+                text: cleanText,
+                speechMetadata: {
+                  style:
+                    "Single steady narrator speaking clearly and calmly in one consistent voice.",
+                },
+              } as Part & { speechMetadata?: { style?: string } },
+            ],
+          },
+        ],
+        config: {
+          abortSignal: AbortSignal.timeout(25000),
+          responseModalities: ["AUDIO"],
+          speechConfig: {
+            voiceConfig: {
+              prebuiltVoiceConfig: { voiceName },
+            },
+          },
+        },
+      });
+
+      const inlinePart = response.candidates?.[0]?.content?.parts?.[0]?.inlineData;
+      const audioBase64 = inlinePart?.data;
+      if (!audioBase64) {
+        throw new Error("TTS engine did not return audio data.");
+      }
+
+      return {
+        audioBase64,
+        mimeType: inlinePart?.mimeType || "audio/wav",
+        spokenText: cleanText,
+      };
+    } catch (err) {
+      lastErr = err;
+      const info = extractFriendlyGeminiError(err);
+      recordModelFailureCooldown(entry.model, false, info);
+      if (!info.isRetryable) break;
+    }
+  }
+
+  throw lastErr || new Error("TTS engine failed.");
+}
+

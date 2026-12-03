@@ -26,6 +26,7 @@ import type {
   MemoryCategory,
   ThinkingLevelMode,
   UserSettings,
+  VoiceName,
   WalletQuotaState,
 } from "../types";
 
@@ -65,6 +66,9 @@ export const DEFAULT_SETTINGS: UserSettings = {
   preferredThinkingLevel: "HIGH",
   autoLearn: true,
   enableSearch: false,
+  voiceAnswerEnabled: false,
+  voiceName: "Kore",
+  voiceAutoSend: false,
 };
 
 export function createSafeId(prefix = "id"): string {
@@ -174,8 +178,30 @@ function parseCloudUserProfile(
       : "HIGH";
 
   let savedSearchPref = false;
+  let savedVoicePref = {
+    voiceAnswerEnabled: false,
+    voiceName: "Kore" as VoiceName,
+    voiceAutoSend: false,
+  };
   try {
     savedSearchPref = localStorage.getItem(`buro3_search_${uid}`) === "1";
+    const rawVoice = localStorage.getItem(`buro3_voice_${uid}`);
+    if (rawVoice) {
+      const parsed = JSON.parse(rawVoice) as Partial<UserSettings>;
+      const validVoice =
+        parsed.voiceName === "Puck" ||
+        parsed.voiceName === "Charon" ||
+        parsed.voiceName === "Fenrir" ||
+        parsed.voiceName === "Zephyr" ||
+        parsed.voiceName === "Kore"
+          ? parsed.voiceName
+          : "Kore";
+      savedVoicePref = {
+        voiceAnswerEnabled: Boolean(parsed.voiceAnswerEnabled),
+        voiceName: validVoice,
+        voiceAutoSend: Boolean(parsed.voiceAutoSend),
+      };
+    }
   } catch {
     savedSearchPref = false;
   }
@@ -197,6 +223,9 @@ function parseCloudUserProfile(
       preferredThinkingLevel: level,
       autoLearn: typeof data.autoLearn === "boolean" ? data.autoLearn : true,
       enableSearch: savedSearchPref,
+      voiceAnswerEnabled: savedVoicePref.voiceAnswerEnabled,
+      voiceName: savedVoicePref.voiceName,
+      voiceAutoSend: savedVoicePref.voiceAutoSend,
     },
     wallet,
   };
@@ -468,6 +497,14 @@ export async function updateCloudSettings(
         `buro3_search_${uid}`,
         settings.enableSearch ? "1" : "0"
       );
+      localStorage.setItem(
+        `buro3_voice_${uid}`,
+        JSON.stringify({
+          voiceAnswerEnabled: Boolean(settings.voiceAnswerEnabled),
+          voiceName: settings.voiceName || "Kore",
+          voiceAutoSend: Boolean(settings.voiceAutoSend),
+        })
+      );
     } catch {
       // ignore storage errors
     }
@@ -662,6 +699,19 @@ export async function saveCloudMessage(
     );
   } catch (error) {
     handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function deleteCloudMessage(
+  uid: string,
+  chatId: string,
+  messageId: string
+): Promise<void> {
+  const path = `users/${uid}/chats/${chatId}/messages/${messageId}`;
+  try {
+    await deleteDoc(doc(db, "users", uid, "chats", chatId, "messages", messageId));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.DELETE, path);
   }
 }
 

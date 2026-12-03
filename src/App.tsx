@@ -15,6 +15,7 @@ import {
   Globe,
   Heart,
   Image,
+  Loader2,
   Menu,
   Mic,
   MicOff,
@@ -26,6 +27,8 @@ import {
   Sparkles,
   Square,
   Trash2,
+  Volume2,
+  VolumeX,
   X,
 } from "lucide-react";
 import {
@@ -43,6 +46,7 @@ import {
   DEFAULT_SETTINGS,
   deleteCloudChat,
   deleteCloudMemory,
+  deleteCloudMessage,
   loadLocalChats,
   loadLocalMemories,
   loadLocalSettings,
@@ -63,19 +67,21 @@ import {
   updateCloudChatMeta,
   updateCloudSettings,
 } from "./lib/storage";
-import type {
-  AssistantMode,
-  AttachmentItem,
-  AuthUserInfo,
-  BuxModelId,
-  ChatMessage,
-  ChatSession,
-  GroundingSource,
-  LearnedMemory,
-  MemoryCategory,
-  ThinkingLevelMode,
-  UserSettings,
-  WalletQuotaState,
+import {
+  VOICE_OPTIONS,
+  type AssistantMode,
+  type AttachmentItem,
+  type AuthUserInfo,
+  type BuxModelId,
+  type ChatMessage,
+  type ChatSession,
+  type GroundingSource,
+  type LearnedMemory,
+  type MemoryCategory,
+  type ThinkingLevelMode,
+  type UserSettings,
+  type VoiceName,
+  type WalletQuotaState,
 } from "./types";
 import { DragonEmblem } from "./components/DragonEmblem";
 import { GalacticAstrolabe, GalacticBackdrop } from "./components/GalacticBackdrop";
@@ -234,6 +240,7 @@ export default function App() {
   const [cloudMessages, setCloudMessages] = useState<ChatMessage[]>([]);
   const [streamingContent, setStreamingContent] = useState("");
   const [streamingSources, setStreamingSources] = useState<GroundingSource[]>([]);
+  const [streamingSearchQueries, setStreamingSearchQueries] = useState<string[]>([]);
   const [streamingLearned, setStreamingLearned] = useState<string | null>(null);
   const [streamingRedirect, setStreamingRedirect] = useState<{
     fromModel: BuxModelId;
@@ -253,11 +260,14 @@ export default function App() {
   const [thinkingLevel, setThinkingLevel] = useState<ThinkingLevelMode>("HIGH");
   const [enableSearch, setEnableSearch] = useState(false);
   const [enableAutoLearn, setEnableAutoLearn] = useState(true);
+  const [speakingMsgId, setSpeakingMsgId] = useState<string | null>(null);
+  const [isLoadingAudio, setIsLoadingAudio] = useState(false);
 
   const [inputValue, setInputValue] = useState("");
   const [attachments, setAttachments] = useState<AttachmentItem[]>([]);
   const [sidebarOpen, setSidebarOpen] = useState(true);
   const [showModelMenu, setShowModelMenu] = useState(false);
+  const [showVoiceMenu, setShowVoiceMenu] = useState(false);
   const [showWalletModal, setShowWalletModal] = useState(false);
   const [walletLimitNotice, setWalletLimitNotice] = useState<string | null>(null);
   const [showSearchModal, setShowSearchModal] = useState(false);
@@ -265,6 +275,12 @@ export default function App() {
   const [showKnowledgeModal, setShowKnowledgeModal] = useState(false);
   const [showSettingsModal, setShowSettingsModal] = useState(false);
   const [isListening, setIsListening] = useState(false);
+  const [isUnderstandingVoice, setIsUnderstandingVoice] = useState(false);
+  const [voiceLiveTranscript, setVoiceLiveTranscript] = useState("");
+  const [voiceWaveBars, setVoiceWaveBars] = useState<number[]>(() =>
+    Array(20).fill(10)
+  );
+  const [voicePitchHz, setVoicePitchHz] = useState<number | null>(null);
   const [copiedMessageId, setCopiedMessageId] = useState<string | null>(null);
 
   const [toast, setToast] = useState<{
@@ -277,9 +293,39 @@ export default function App() {
   const textareaRef = useRef<HTMLTextAreaElement | null>(null);
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   const modelMenuRef = useRef<HTMLDivElement | null>(null);
+  const voiceMenuRef = useRef<HTMLDivElement | null>(null);
   const walletRef = useRef<WalletQuotaState>(wallet);
   const abortControllerRef = useRef<AbortController | null>(null);
   const recognitionRef = useRef<{ stop: () => void } | null>(null);
+  const mediaRecorderRef = useRef<MediaRecorder | null>(null);
+  const mediaStreamRef = useRef<MediaStream | null>(null);
+  const audioCtxRef = useRef<AudioContext | null>(null);
+  const analyserRef = useRef<AnalyserNode | null>(null);
+  const pitchRafRef = useRef<number | null>(null);
+  const audioChunksRef = useRef<Blob[]>([]);
+  const liveTranscriptRef = useRef<string>("");
+  const voiceAbortRef = useRef<boolean>(false);
+  const voiceSessionIdRef = useRef<number>(0);
+  const audioElementRef = useRef<HTMLAudioElement | null>(null);
+  const audioBlobUrlRef = useRef<string | null>(null);
+  const ttsSessionIdRef = useRef<number>(0);
+  const ttsAbortControllerRef = useRef<AbortController | null>(null);
+  const ttsCooldownUntilRef = useRef<number>(0);
+  const ttsCooldownNotifiedRef = useRef<boolean>(false);
+  const isAudioMutedRef = useRef<boolean>(false);
+  const sendAfterVoiceRef = useRef<boolean>(false);
+  const sendMessageRef = useRef<
+    ((
+      overrideText?: string,
+      overrideMode?: AssistantMode,
+      overrideBuxModel?: BuxModelId,
+      options?: {
+        skipUserAppend?: boolean;
+        forceNewChat?: boolean;
+        historyOverride?: ChatMessage[];
+      }
+    ) => Promise<void>) | null
+  >(null);
   const prevUidRef = useRef<string>("local");
 
   useEffect(() => {
@@ -288,8 +334,18 @@ export default function App() {
 
   useEffect(() => {
     return () => {
+      voiceSessionIdRef.current += 1;
       if (toastTimerRef.current) {
         window.clearTimeout(toastTimerRef.current);
+      }
+      if (pitchRafRef.current !== null) {
+        cancelAnimationFrame(pitchRafRef.current);
+      }
+      if (audioCtxRef.current) {
+        void audioCtxRef.current.close().catch(() => {});
+      }
+      if (mediaStreamRef.current) {
+        mediaStreamRef.current.getTracks().forEach((t) => t.stop());
       }
     };
   }, []);
@@ -415,6 +471,28 @@ export default function App() {
       document.removeEventListener("keydown", onKey);
     };
   }, [showModelMenu]);
+
+  // Close voice selector menu on outside click or Escape
+  useEffect(() => {
+    if (!showVoiceMenu) return;
+    const onPointerDown = (e: MouseEvent) => {
+      if (
+        voiceMenuRef.current &&
+        !voiceMenuRef.current.contains(e.target as Node)
+      ) {
+        setShowVoiceMenu(false);
+      }
+    };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setShowVoiceMenu(false);
+    };
+    document.addEventListener("mousedown", onPointerDown);
+    document.addEventListener("keydown", onKey);
+    return () => {
+      document.removeEventListener("mousedown", onPointerDown);
+      document.removeEventListener("keydown", onKey);
+    };
+  }, [showVoiceMenu]);
 
   // Cloud Firestore subscriptions when signed in
   useEffect(() => {
@@ -601,32 +679,45 @@ export default function App() {
 
   const handleDeleteMemory = useCallback(
     async (id: string) => {
-      if (user.isGuest) {
-        setMemories((prev) => {
-          const next = prev.filter((m) => m.id !== id);
-          saveLocalMemories(next);
-          return next;
-        });
-      } else {
-        await deleteCloudMemory(user.uid, id);
+      try {
+        if (user.isGuest) {
+          setMemories((prev) => {
+            const next = prev.filter((m) => m.id !== id);
+            saveLocalMemories(next);
+            return next;
+          });
+        } else {
+          await deleteCloudMemory(user.uid, id);
+        }
+        showToast("Memory removed.");
+      } catch (err) {
+        showToast(
+          err instanceof Error ? err.message : "Could not remove memory.",
+          true
+        );
       }
-      showToast("Memory removed.");
     },
     [user.isGuest, user.uid, showToast]
   );
 
   const handleSaveSettings = async (next: UserSettings) => {
-    setSettings(next);
-    setThinkingLevel(next.preferredThinkingLevel);
-    setEnableAutoLearn(next.autoLearn);
-    setEnableSearch(next.enableSearch);
-
-    if (user.isGuest) {
-      saveLocalSettings(next);
-    } else {
-      await updateCloudSettings(user.uid, next);
+    try {
+      if (user.isGuest) {
+        saveLocalSettings(next);
+      } else {
+        await updateCloudSettings(user.uid, next);
+      }
+      setSettings(next);
+      setThinkingLevel(next.preferredThinkingLevel);
+      setEnableAutoLearn(next.autoLearn);
+      setEnableSearch(next.enableSearch);
+      showToast("Settings saved.");
+    } catch (err) {
+      const msg =
+        err instanceof Error ? err.message : "Could not save settings.";
+      showToast(msg, true);
+      throw err;
     }
-    showToast("Settings saved.");
   };
 
   const applyQuotaCharge = useCallback(
@@ -676,24 +767,31 @@ export default function App() {
 
   const handleBuyTokens = useCallback(
     async (tokens: number, npr: number) => {
-      if (user.isGuest) {
-        const cur = normalizeWalletState(walletRef.current);
-        const next: WalletQuotaState = {
-          ...cur,
-          tokenBalance: cur.tokenBalance + tokens,
-          totalNprSpent: cur.totalNprSpent + npr,
-        };
-        walletRef.current = next;
-        setWallet(next);
-        saveLocalWallet(next);
-      } else {
-        const updated = await purchaseCloudTokens(user.uid, tokens, npr);
-        walletRef.current = updated;
-        setWallet(updated);
+      try {
+        if (user.isGuest) {
+          const cur = normalizeWalletState(walletRef.current);
+          const next: WalletQuotaState = {
+            ...cur,
+            tokenBalance: cur.tokenBalance + tokens,
+            totalNprSpent: cur.totalNprSpent + npr,
+          };
+          walletRef.current = next;
+          setWallet(next);
+          saveLocalWallet(next);
+        } else {
+          const updated = await purchaseCloudTokens(user.uid, tokens, npr);
+          walletRef.current = updated;
+          setWallet(updated);
+        }
+        setWalletLimitNotice(null);
+        setChatError(null);
+        showToast(`Added ${tokens.toLocaleString()} tokens (Nrp. ${npr}).`);
+      } catch (err) {
+        const msg =
+          err instanceof Error ? err.message : "Could not complete token purchase.";
+        showToast(msg, true);
+        throw err;
       }
-      setWalletLimitNotice(null);
-      setChatError(null);
-      showToast(`Added ${tokens.toLocaleString()} tokens (Nrp. ${npr}).`);
     },
     [user.isGuest, user.uid, showToast]
   );
@@ -707,13 +805,287 @@ export default function App() {
     }
   }, []);
 
+  const stopVoicePlayback = useCallback(() => {
+    ttsSessionIdRef.current += 1;
+    if (ttsAbortControllerRef.current) {
+      ttsAbortControllerRef.current.abort();
+      ttsAbortControllerRef.current = null;
+    }
+    if (audioElementRef.current) {
+      audioElementRef.current.onended = null;
+      audioElementRef.current.onerror = null;
+      audioElementRef.current.pause();
+      audioElementRef.current.src = "";
+      audioElementRef.current = null;
+    }
+    if (audioBlobUrlRef.current) {
+      URL.revokeObjectURL(audioBlobUrlRef.current);
+      audioBlobUrlRef.current = null;
+    }
+    if (typeof window !== "undefined" && "speechSynthesis" in window) {
+      try {
+        window.speechSynthesis.cancel();
+      } catch {
+        // ignore speech synthesis cleanup issues
+      }
+    }
+    setSpeakingMsgId(null);
+    setIsLoadingAudio(false);
+  }, []);
+
+  useEffect(() => {
+    return () => {
+      stopVoicePlayback();
+    };
+  }, [stopVoicePlayback]);
+
+  const speakWithBrowserFallback = useCallback(
+    (rawText: string, msgId: string, sessionId: number) => {
+      if (sessionId !== ttsSessionIdRef.current || isAudioMutedRef.current) {
+        return;
+      }
+      if (audioElementRef.current) {
+        audioElementRef.current.onended = null;
+        audioElementRef.current.onerror = null;
+        audioElementRef.current.pause();
+        audioElementRef.current.src = "";
+        audioElementRef.current = null;
+      }
+      if (typeof window === "undefined" || !("speechSynthesis" in window)) {
+        setSpeakingMsgId(null);
+        setIsLoadingAudio(false);
+        showToast("Voice playback is not supported in this browser.", true);
+        return;
+      }
+      const clean = rawText
+        .replace(/```[\s\S]*?```/g, " Code block omitted. ")
+        .replace(/\$\$[\s\S]*?\$\$/g, " mathematical formula. ")
+        .replace(/`([^`]+)`/g, "$1")
+        .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+        .replace(/https?:\/\/\S+/gi, "")
+        .replace(/["""«»*_~>#]/g, "")
+        .replace(/\b([A-Za-z0-9 _-]{1,36}):\s+/g, "$1, ")
+        .replace(/\s+/g, " ")
+        .trim()
+        .slice(0, 1400);
+
+      if (!clean) {
+        setSpeakingMsgId(null);
+        setIsLoadingAudio(false);
+        return;
+      }
+      try {
+        window.speechSynthesis.cancel();
+        const activeVoice =
+          VOICE_OPTIONS.find((v) => v.id === settings.voiceName) ||
+          VOICE_OPTIONS[0];
+        const utter = new SpeechSynthesisUtterance(clean);
+        utter.lang = "en-US";
+        utter.rate = 1.0;
+        utter.pitch = activeVoice.gender === "Man" ? 0.9 : 1.06;
+        const voices = window.speechSynthesis.getVoices();
+        const genderKeywords =
+          activeVoice.gender === "Woman"
+            ? /female|woman|samantha|victoria|karen|zira|aria|luna|google us english/i
+            : /male|man|daniel|alex|david|mark|aaron|fred|google uk english male/i;
+        const preferred =
+          voices.find(
+            (v) => v.lang.startsWith("en") && genderKeywords.test(v.name)
+          ) ||
+          voices.find((v) => v.lang.startsWith("en") && v.localService) ||
+          voices.find((v) => v.lang.startsWith("en"));
+        if (preferred) utter.voice = preferred;
+        utter.onend = () => {
+          if (sessionId !== ttsSessionIdRef.current) return;
+          setSpeakingMsgId((cur) => (cur === msgId ? null : cur));
+          setIsLoadingAudio(false);
+        };
+        utter.onerror = () => {
+          if (sessionId !== ttsSessionIdRef.current) return;
+          setSpeakingMsgId((cur) => (cur === msgId ? null : cur));
+          setIsLoadingAudio(false);
+        };
+        setIsLoadingAudio(false);
+        setSpeakingMsgId(msgId);
+        window.speechSynthesis.speak(utter);
+      } catch {
+        if (sessionId === ttsSessionIdRef.current) {
+          setSpeakingMsgId(null);
+          setIsLoadingAudio(false);
+        }
+      }
+    },
+    [settings.voiceName, showToast]
+  );
+
+  const speakMessage = useCallback(
+    async (msgId: string, text: string, msgBuxModel?: BuxModelId) => {
+      if (!text.trim()) return;
+      stopVoicePlayback();
+      const mySessionId = ttsSessionIdRef.current;
+      isAudioMutedRef.current = false;
+      setSpeakingMsgId(msgId);
+      setIsLoadingAudio(true);
+
+      if (Date.now() < ttsCooldownUntilRef.current) {
+        speakWithBrowserFallback(text, msgId, mySessionId);
+        return;
+      }
+
+      const controller = new AbortController();
+      ttsAbortControllerRef.current = controller;
+
+      try {
+        const res = await fetch("/api/tts", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          signal: controller.signal,
+          body: JSON.stringify({
+            text,
+            voiceName: settings.voiceName || "Kore",
+            buxModel: msgBuxModel || buxModel,
+          }),
+        });
+        if (mySessionId !== ttsSessionIdRef.current || isAudioMutedRef.current) {
+          return;
+        }
+        if (!res.ok) {
+          const rawErr = await res.text().catch(() => "");
+          let errMsg = "";
+          try {
+            errMsg =
+              (JSON.parse(rawErr) as { error?: string }).error || "";
+          } catch {
+            errMsg = "";
+          }
+          if (
+            res.status === 429 ||
+            res.status === 503 ||
+            /429|503|quota|rate.?limit|high demand/i.test(errMsg)
+          ) {
+            const isDaily = /per\s*day|daily/i.test(errMsg);
+            ttsCooldownUntilRef.current =
+              Date.now() + (isDaily ? 10 * 60_000 : 60_000);
+            if (!ttsCooldownNotifiedRef.current) {
+              ttsCooldownNotifiedRef.current = true;
+              showToast(
+                isDaily
+                  ? "Cloud voice daily quota reached — using browser voice."
+                  : "Cloud voice busy — using browser voice."
+              );
+            }
+          }
+          throw new Error(errMsg || "TTS API unavailable");
+        }
+        ttsCooldownNotifiedRef.current = false;
+        const data = (await res.json()) as {
+          audioBase64?: string;
+          mimeType?: string;
+        };
+        if (mySessionId !== ttsSessionIdRef.current || isAudioMutedRef.current) {
+          return;
+        }
+        if (!data.audioBase64) {
+          throw new Error("Empty audio");
+        }
+
+        const byteString = atob(data.audioBase64);
+        const bytes = new Uint8Array(byteString.length);
+        for (let i = 0; i < byteString.length; i++) {
+          bytes[i] = byteString.charCodeAt(i);
+        }
+        const blob = new Blob([bytes], { type: data.mimeType || "audio/wav" });
+        const blobUrl = URL.createObjectURL(blob);
+
+        if (mySessionId !== ttsSessionIdRef.current || isAudioMutedRef.current) {
+          URL.revokeObjectURL(blobUrl);
+          return;
+        }
+        audioBlobUrlRef.current = blobUrl;
+
+        const audio = new Audio(blobUrl);
+        audioElementRef.current = audio;
+        audio.onended = () => {
+          if (mySessionId !== ttsSessionIdRef.current) return;
+          setSpeakingMsgId((cur) => (cur === msgId ? null : cur));
+          setIsLoadingAudio(false);
+        };
+        audio.onerror = () => {
+          if (mySessionId !== ttsSessionIdRef.current || isAudioMutedRef.current) {
+            return;
+          }
+          speakWithBrowserFallback(text, msgId, mySessionId);
+        };
+        setIsLoadingAudio(false);
+        await audio.play();
+      } catch (err) {
+        if (
+          (err as Error)?.name === "AbortError" ||
+          mySessionId !== ttsSessionIdRef.current ||
+          isAudioMutedRef.current
+        ) {
+          return;
+        }
+        speakWithBrowserFallback(text, msgId, mySessionId);
+      } finally {
+        if (ttsAbortControllerRef.current === controller) {
+          ttsAbortControllerRef.current = null;
+        }
+      }
+    },
+    [buxModel, settings.voiceName, showToast, speakWithBrowserFallback, stopVoicePlayback]
+  );
+
+  const handleMuteToggleForMessage = useCallback(
+    (msg: ChatMessage) => {
+      if (speakingMsgId === msg.id) {
+        isAudioMutedRef.current = true;
+        stopVoicePlayback();
+      } else {
+        isAudioMutedRef.current = false;
+        void speakMessage(msg.id, msg.content, msg.buxModel);
+      }
+    },
+    [speakingMsgId, speakMessage, stopVoicePlayback]
+  );
+
+  const activeVoiceOption = useMemo(
+    () =>
+      VOICE_OPTIONS.find((v) => v.id === (settings.voiceName || "Kore")) ||
+      VOICE_OPTIONS[0],
+    [settings.voiceName]
+  );
+
+  const handleSelectVoice = useCallback(
+    (voiceId: VoiceName) => {
+      const nextSettings: UserSettings = {
+        ...settings,
+        voiceName: voiceId,
+      };
+      setSettings(nextSettings);
+      if (user.isGuest) {
+        saveLocalSettings(nextSettings);
+      } else {
+        void updateCloudSettings(user.uid, nextSettings).catch(() => {});
+      }
+      stopVoicePlayback();
+      setShowVoiceMenu(false);
+      const chosen =
+        VOICE_OPTIONS.find((v) => v.id === voiceId) || VOICE_OPTIONS[0];
+      showToast(`Sound voice set to ${chosen.label} (${chosen.gender}).`);
+    },
+    [settings, user.isGuest, user.uid, stopVoicePlayback, showToast]
+  );
+
   const handleNewChat = () => {
     if (isGenerating && abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
+    stopVoicePlayback();
     setActiveChatId(null);
     setStreamingContent("");
     setStreamingSources([]);
+    setStreamingSearchQueries([]);
     setStreamingLearned(null);
     setStreamingRedirect(null);
     setChatError(null);
@@ -733,6 +1105,7 @@ export default function App() {
     if (id !== activeChatId && isGenerating && abortControllerRef.current) {
       abortControllerRef.current.abort();
     }
+    stopVoicePlayback();
     const found = chats.find((c) => c.id === id);
     setActiveChatId(id);
     setChatError(null);
@@ -745,7 +1118,14 @@ export default function App() {
       if (isGenerating && abortControllerRef.current) {
         abortControllerRef.current.abort();
       }
+      stopVoicePlayback();
       setActiveChatId(null);
+      setStreamingContent("");
+      setStreamingSources([]);
+      setStreamingSearchQueries([]);
+      setStreamingLearned(null);
+      setStreamingRedirect(null);
+      setChatError(null);
     }
     try {
       if (user.isGuest) {
@@ -857,12 +1237,192 @@ export default function App() {
     });
   };
 
-  const toggleVoiceInput = () => {
-    if (isListening && recognitionRef.current) {
-      recognitionRef.current.stop();
-      setIsListening(false);
+  const cleanupVoiceCapture = useCallback(() => {
+    if (pitchRafRef.current !== null) {
+      cancelAnimationFrame(pitchRafRef.current);
+      pitchRafRef.current = null;
+    }
+    if (analyserRef.current) {
+      try {
+        analyserRef.current.disconnect();
+      } catch {
+        // ignore
+      }
+      analyserRef.current = null;
+    }
+    if (audioCtxRef.current) {
+      void audioCtxRef.current.close().catch(() => {});
+      audioCtxRef.current = null;
+    }
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+      recognitionRef.current = null;
+    }
+    if (mediaStreamRef.current) {
+      mediaStreamRef.current.getTracks().forEach((t) => t.stop());
+      mediaStreamRef.current = null;
+    }
+    mediaRecorderRef.current = null;
+    setVoiceWaveBars(Array(20).fill(10));
+    setVoicePitchHz(null);
+    setIsListening(false);
+  }, []);
+
+  const startVoicePitchMonitor = useCallback((stream: MediaStream) => {
+    try {
+      const WinAudio = window as unknown as {
+        AudioContext?: typeof AudioContext;
+        webkitAudioContext?: typeof AudioContext;
+      };
+      const AudioCtx = WinAudio.AudioContext || WinAudio.webkitAudioContext;
+      if (!AudioCtx) return;
+
+      const ctx = new AudioCtx();
+      const source = ctx.createMediaStreamSource(stream);
+      const analyser = ctx.createAnalyser();
+      analyser.fftSize = 512;
+      analyser.smoothingTimeConstant = 0.72;
+      source.connect(analyser);
+
+      audioCtxRef.current = ctx;
+      analyserRef.current = analyser;
+
+      const freqBins = new Uint8Array(analyser.frequencyBinCount);
+      const timeDomain = new Float32Array(analyser.fftSize);
+      const barCount = 20;
+      let lastUpdate = 0;
+
+      const tick = (ts: number) => {
+        if (!analyserRef.current) return;
+        if (ts - lastUpdate >= 42) {
+          lastUpdate = ts;
+          analyser.getByteFrequencyData(freqBins);
+
+          const nextBars: number[] = [];
+          const usableBins = Math.min(freqBins.length, 80);
+          const step = Math.max(1, Math.floor(usableBins / barCount));
+          for (let i = 0; i < barCount; i++) {
+            let sum = 0;
+            for (let j = 0; j < step; j++) {
+              sum += freqBins[i * step + j] || 0;
+            }
+            const avg = sum / step;
+            nextBars.push(Math.max(10, Math.min(100, Math.round((avg / 225) * 100))));
+          }
+          setVoiceWaveBars(nextBars);
+
+          analyser.getFloatTimeDomainData(timeDomain);
+          let rmsSum = 0;
+          for (let i = 0; i < timeDomain.length; i++) {
+            rmsSum += timeDomain[i] * timeDomain[i];
+          }
+          const rms = Math.sqrt(rmsSum / timeDomain.length);
+
+          if (rms > 0.014) {
+            const minLag = Math.max(16, Math.floor(ctx.sampleRate / 520));
+            const maxLag = Math.min(
+              Math.floor(timeDomain.length / 2) - 1,
+              Math.floor(ctx.sampleRate / 75)
+            );
+            let bestLag = -1;
+            let bestCorr = 0;
+            for (let lag = minLag; lag <= maxLag; lag++) {
+              let corr = 0;
+              let normA = 0;
+              let normB = 0;
+              for (let i = 0; i < timeDomain.length - lag; i++) {
+                const a = timeDomain[i];
+                const b = timeDomain[i + lag];
+                corr += a * b;
+                normA += a * a;
+                normB += b * b;
+              }
+              const denom = Math.sqrt(normA * normB);
+              const normalized = denom > 0 ? corr / denom : 0;
+              if (normalized > bestCorr) {
+                bestCorr = normalized;
+                bestLag = lag;
+              }
+            }
+            if (bestLag > 0 && bestCorr > 0.55) {
+              setVoicePitchHz(Math.round(ctx.sampleRate / bestLag));
+            }
+          } else {
+            setVoicePitchHz(null);
+          }
+        }
+        pitchRafRef.current = requestAnimationFrame(tick);
+      };
+
+      pitchRafRef.current = requestAnimationFrame(tick);
+    } catch {
+      // Ignore pitch visualization errors on restricted devices
+    }
+  }, []);
+
+  const cancelVoiceInput = useCallback(() => {
+    voiceSessionIdRef.current += 1;
+    sendAfterVoiceRef.current = false;
+    voiceAbortRef.current = true;
+    audioChunksRef.current = [];
+    liveTranscriptRef.current = "";
+    setVoiceLiveTranscript("");
+    if (
+      mediaRecorderRef.current &&
+      mediaRecorderRef.current.state !== "inactive"
+    ) {
+      try {
+        mediaRecorderRef.current.stop();
+      } catch {
+        cleanupVoiceCapture();
+      }
+    } else {
+      cleanupVoiceCapture();
+    }
+  }, [cleanupVoiceCapture]);
+
+  const stopAndProcessVoiceCapture = () => {
+    voiceAbortRef.current = false;
+    if (recognitionRef.current) {
+      try {
+        recognitionRef.current.stop();
+      } catch {
+        // ignore
+      }
+    }
+    if (
+      mediaRecorderRef.current &&
+      mediaRecorderRef.current.state !== "inactive"
+    ) {
+      mediaRecorderRef.current.stop();
+    } else {
+      cleanupVoiceCapture();
+    }
+  };
+
+  const finishAndSendVoiceInput = () => {
+    sendAfterVoiceRef.current = true;
+    stopAndProcessVoiceCapture();
+  };
+
+  const toggleVoiceInput = async () => {
+    if (isListening) {
+      cancelVoiceInput();
       return;
     }
+
+    stopVoicePlayback();
+    const myVoiceSession = ++voiceSessionIdRef.current;
+    voiceAbortRef.current = false;
+    audioChunksRef.current = [];
+    liveTranscriptRef.current = "";
+    setVoiceLiveTranscript("");
+    setVoiceWaveBars(Array(20).fill(10));
+    setVoicePitchHz(null);
 
     const win = window as unknown as {
       SpeechRecognition?: new () => {
@@ -870,7 +1430,9 @@ export default function App() {
         interimResults: boolean;
         lang: string;
         onresult: (e: {
-          results: ArrayLike<ArrayLike<{ transcript: string }>>;
+          results: ArrayLike<
+            ArrayLike<{ transcript: string }> & { isFinal?: boolean }
+          >;
         }) => void;
         onerror: () => void;
         onend: () => void;
@@ -882,7 +1444,9 @@ export default function App() {
         interimResults: boolean;
         lang: string;
         onresult: (e: {
-          results: ArrayLike<ArrayLike<{ transcript: string }>>;
+          results: ArrayLike<
+            ArrayLike<{ transcript: string }> & { isFinal?: boolean }
+          >;
         }) => void;
         onerror: () => void;
         onend: () => void;
@@ -892,47 +1456,214 @@ export default function App() {
     };
 
     const SpeechRec = win.SpeechRecognition || win.webkitSpeechRecognition;
-    if (!SpeechRec) {
-      showToast("Voice dictation is not supported in this browser.", true);
+
+    const finalizeTranscript = async (audioBlob?: Blob) => {
+      if (myVoiceSession !== voiceSessionIdRef.current || voiceAbortRef.current) {
+        voiceAbortRef.current = false;
+        return;
+      }
+
+      const hint = liveTranscriptRef.current.trim();
+      let finalText = hint;
+      let voiceApiError: string | null = null;
+
+      if (audioBlob && audioBlob.size > 1200) {
+        setIsUnderstandingVoice(true);
+        try {
+          const base64Audio = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => {
+              const res = String(reader.result || "");
+              const idx = res.indexOf(",");
+              resolve(idx >= 0 ? res.slice(idx + 1) : res);
+            };
+            reader.onerror = () => reject(reader.error);
+            reader.readAsDataURL(audioBlob);
+          });
+
+          const res = await fetch("/api/voice/understand", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              audioBase64: base64Audio,
+              mimeType: audioBlob.type || "audio/webm",
+              hintTranscript: hint,
+            }),
+          });
+          if (myVoiceSession !== voiceSessionIdRef.current || voiceAbortRef.current) {
+            return;
+          }
+          if (res.ok) {
+            const data = (await res.json()) as {
+              transcript?: string;
+              understoodIntent?: string;
+            };
+            if (data.transcript && data.transcript.trim()) {
+              finalText = data.transcript.trim();
+            }
+          } else {
+            const rawErr = await res.text().catch(() => "");
+            try {
+              const parsedErr = JSON.parse(rawErr) as { error?: string };
+              voiceApiError = parsedErr.error || null;
+            } catch {
+              voiceApiError = null;
+            }
+          }
+        } catch (err) {
+          voiceApiError =
+            err instanceof Error ? err.message : "Voice transcription failed.";
+        } finally {
+          setIsUnderstandingVoice(false);
+        }
+      }
+
+      if (myVoiceSession !== voiceSessionIdRef.current || voiceAbortRef.current) {
+        return;
+      }
+
+      setVoiceLiveTranscript("");
+      if (!finalText) {
+        sendAfterVoiceRef.current = false;
+        showToast(
+          voiceApiError || "Didn't catch any speech. Please try speaking again.",
+          true
+        );
+        return;
+      }
+
+      const shouldAutoSend =
+        sendAfterVoiceRef.current || Boolean(settings.voiceAutoSend);
+      sendAfterVoiceRef.current = false;
+
+      if (shouldAutoSend && sendMessageRef.current) {
+        const existingDraft = (textareaRef.current?.value || "").trim();
+        const combined = existingDraft
+          ? `${existingDraft} ${finalText}`
+          : finalText;
+        setInputValue("");
+        void sendMessageRef.current(combined);
+      } else {
+        setInputValue((prev) => (prev ? `${prev} ${finalText}` : finalText));
+        textareaRef.current?.focus();
+      }
+    };
+
+    let hasMediaRecorder = false;
+    if (
+      typeof navigator !== "undefined" &&
+      navigator.mediaDevices?.getUserMedia &&
+      typeof MediaRecorder !== "undefined"
+    ) {
+      try {
+        const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        if (myVoiceSession !== voiceSessionIdRef.current) {
+          stream.getTracks().forEach((t) => t.stop());
+          return;
+        }
+        mediaStreamRef.current = stream;
+        startVoicePitchMonitor(stream);
+        const preferredMime = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+          ? "audio/webm;codecs=opus"
+          : MediaRecorder.isTypeSupported("audio/webm")
+          ? "audio/webm"
+          : "";
+        const recorder = preferredMime
+          ? new MediaRecorder(stream, { mimeType: preferredMime })
+          : new MediaRecorder(stream);
+
+        recorder.ondataavailable = (evt) => {
+          if (myVoiceSession !== voiceSessionIdRef.current) return;
+          if (evt.data && evt.data.size > 0) {
+            audioChunksRef.current.push(evt.data);
+          }
+        };
+        recorder.onstop = () => {
+          if (myVoiceSession !== voiceSessionIdRef.current) return;
+          const blob = new Blob(audioChunksRef.current, {
+            type: recorder.mimeType || "audio/webm",
+          });
+          cleanupVoiceCapture();
+          void finalizeTranscript(blob);
+        };
+        mediaRecorderRef.current = recorder;
+        recorder.start(250);
+        hasMediaRecorder = true;
+      } catch {
+        hasMediaRecorder = false;
+      }
+    }
+
+    if (myVoiceSession !== voiceSessionIdRef.current) return;
+
+    if (SpeechRec) {
+      try {
+        const rec = new SpeechRec();
+        rec.continuous = true;
+        rec.interimResults = true;
+        rec.lang = "en-US";
+        rec.onresult = (event) => {
+          if (myVoiceSession !== voiceSessionIdRef.current) return;
+          const parts: string[] = [];
+          for (let i = 0; i < event.results.length; i++) {
+            const res = event.results[i];
+            if (res && res[0]) parts.push(res[0].transcript);
+          }
+          const spoken = parts.join(" ").trim();
+          liveTranscriptRef.current = spoken;
+          setVoiceLiveTranscript(spoken);
+        };
+        rec.onerror = () => {
+          if (myVoiceSession !== voiceSessionIdRef.current) return;
+          if (!hasMediaRecorder) {
+            cleanupVoiceCapture();
+            showToast(
+              "Voice capture stopped or microphone permission denied.",
+              true
+            );
+          }
+        };
+        rec.onend = () => {
+          if (myVoiceSession !== voiceSessionIdRef.current) return;
+          if (!hasMediaRecorder) {
+            cleanupVoiceCapture();
+            void finalizeTranscript();
+          }
+        };
+        recognitionRef.current = rec;
+        rec.start();
+      } catch {
+        if (!hasMediaRecorder) {
+          cleanupVoiceCapture();
+          showToast("Microphone permission denied or unavailable.", true);
+          return;
+        }
+      }
+    } else if (!hasMediaRecorder) {
+      showToast(
+        "Voice recognition requires microphone access in a supported browser.",
+        true
+      );
       return;
     }
 
-    const rec = new SpeechRec();
-    rec.continuous = false;
-    rec.interimResults = false;
-    rec.lang = "en-US";
-    rec.onresult = (event) => {
-      const parts: string[] = [];
-      for (let i = 0; i < event.results.length; i++) {
-        const res = event.results[i];
-        if (res && res[0]) parts.push(res[0].transcript);
-      }
-      const spoken = parts.join(" ").trim();
-      if (spoken) {
-        setInputValue((prev) => (prev ? `${prev} ${spoken}` : spoken));
-      }
-    };
-    rec.onerror = () => {
-      setIsListening(false);
-      showToast("Voice capture stopped or microphone permission denied.", true);
-    };
-    rec.onend = () => {
-      setIsListening(false);
-    };
-    recognitionRef.current = rec;
     setIsListening(true);
-    rec.start();
   };
 
   const sendMessage = async (
     overrideText?: string,
     overrideMode?: AssistantMode,
     overrideBuxModel?: BuxModelId,
-    options?: { skipUserAppend?: boolean }
+    options?: {
+      skipUserAppend?: boolean;
+      forceNewChat?: boolean;
+      historyOverride?: ChatMessage[];
+    }
   ) => {
     const text = (overrideText ?? inputValue).trim();
     const currentAttachments = overrideText ? [] : attachments;
     const skipUserAppend = Boolean(options?.skipUserAppend);
+    const forceNewChat = Boolean(options?.forceNewChat);
 
     if ((!text && currentAttachments.length === 0) || isGenerating) return;
 
@@ -948,10 +1679,14 @@ export default function App() {
       selectBuxModel(overrideBuxModel);
     }
     const now = Date.now();
-    const chatId = activeChatId || createSafeId("chat");
-    const isNewChat = !activeChatId;
+    const chatId = forceNewChat ? createSafeId("chat") : activeChatId || createSafeId("chat");
+    const isNewChat = forceNewChat || !activeChatId;
 
-    const historyBefore = activeMessages;
+    const historyBefore = options?.historyOverride
+      ? options.historyOverride
+      : forceNewChat
+      ? []
+      : activeMessages;
     let conversationPayload: Array<{ role: "user" | "assistant"; content: string }>;
 
     if (skipUserAppend && historyBefore.length > 0) {
@@ -1043,6 +1778,7 @@ export default function App() {
     );
     setStreamingContent("");
     setStreamingSources([]);
+    setStreamingSearchQueries([]);
     setStreamingLearned(null);
     setStreamingRedirect(null);
 
@@ -1052,6 +1788,7 @@ export default function App() {
     const streamState: {
       accumulatedText: string;
       collectedSources: GroundingSource[];
+      collectedSearchQueries: string[];
       learnedTopic: string | undefined;
       activeBuxModel: BuxModelId;
       tokenLimitBlocked: boolean;
@@ -1063,6 +1800,7 @@ export default function App() {
     } = {
       accumulatedText: "",
       collectedSources: [],
+      collectedSearchQueries: [],
       learnedTopic: undefined,
       activeBuxModel: requestedBuxModel,
       tokenLimitBlocked: false,
@@ -1103,7 +1841,7 @@ export default function App() {
 
       let response: Response | null = null;
       let lastFetchErr: unknown = null;
-      for (let attempt = 0; attempt < 3; attempt++) {
+      for (let attempt = 0; attempt < 2; attempt++) {
         try {
           const resAttempt = await fetch("/api/chat", {
             method: "POST",
@@ -1114,12 +1852,11 @@ export default function App() {
           if (
             (resAttempt.status === 404 ||
               resAttempt.status === 502 ||
-              resAttempt.status === 503 ||
               resAttempt.status === 504) &&
-            attempt < 2
+            attempt < 1
           ) {
             setThinkingStage("Waking up BuRo3 engine...");
-            await new Promise((r) => setTimeout(r, 900 * (attempt + 1)));
+            await new Promise((r) => setTimeout(r, 900));
             continue;
           }
           response = resAttempt;
@@ -1127,9 +1864,9 @@ export default function App() {
         } catch (fetchErr) {
           if ((fetchErr as Error)?.name === "AbortError") throw fetchErr;
           lastFetchErr = fetchErr;
-          if (attempt < 2) {
+          if (attempt < 1) {
             setThinkingStage("Reconnecting to BuRo3 engine...");
-            await new Promise((r) => setTimeout(r, 800 * (attempt + 1)));
+            await new Promise((r) => setTimeout(r, 800));
           }
         }
       }
@@ -1190,6 +1927,7 @@ export default function App() {
           freeLimit?: number;
           reason?: string;
           sources?: GroundingSource[];
+          queries?: string[];
           memory?: {
             category: MemoryCategory;
             topic: string;
@@ -1236,6 +1974,12 @@ export default function App() {
         } else if (parsed.type === "sources" && Array.isArray(parsed.sources)) {
           streamState.collectedSources = parsed.sources;
           setStreamingSources(streamState.collectedSources);
+        } else if (
+          parsed.type === "search_queries" &&
+          Array.isArray(parsed.queries)
+        ) {
+          streamState.collectedSearchQueries = parsed.queries;
+          setStreamingSearchQueries(streamState.collectedSearchQueries);
         } else if (parsed.type === "memory_learned" && parsed.memory) {
           streamState.learnedTopic = parsed.memory.topic;
           setStreamingLearned(streamState.learnedTopic);
@@ -1291,6 +2035,10 @@ export default function App() {
         groundingSources:
           streamState.collectedSources.length > 0
             ? streamState.collectedSources
+            : undefined,
+        searchQueries:
+          streamState.collectedSearchQueries.length > 0
+            ? streamState.collectedSearchQueries
             : undefined,
         learnedTopic: streamState.learnedTopic,
         createdAt: Date.now(),
@@ -1348,7 +2096,11 @@ export default function App() {
               return next;
             });
           } else {
-            await saveCloudMessage(user.uid, chatId, partialMsg);
+            try {
+              await saveCloudMessage(user.uid, chatId, partialMsg);
+            } catch (cloudErr) {
+              console.error("Cloud partial message sync skipped:", cloudErr);
+            }
           }
         }
       } else {
@@ -1362,6 +2114,7 @@ export default function App() {
       setIsWaitingFirstToken(false);
       setStreamingContent("");
       setStreamingSources([]);
+      setStreamingSearchQueries([]);
       setStreamingLearned(null);
       setStreamingRedirect(null);
       abortControllerRef.current = null;
@@ -1371,17 +2124,54 @@ export default function App() {
     }
   };
 
-  const handleRegenerateLast = () => {
+  sendMessageRef.current = sendMessage;
+
+  const handleRegenerateLast = async () => {
     if (isGenerating || activeMessages.length === 0) return;
-    const lastMessage = activeMessages[activeMessages.length - 1];
-    const lastUser = [...activeMessages]
-      .reverse()
-      .find((m) => m.role === "user");
-    if (lastUser) {
-      sendMessage(lastUser.content, undefined, undefined, {
-        skipUserAppend: lastMessage?.role === "user",
-      });
+    let lastUserIdx = -1;
+    for (let i = activeMessages.length - 1; i >= 0; i--) {
+      if (activeMessages[i].role === "user") {
+        lastUserIdx = i;
+        break;
+      }
     }
+    if (lastUserIdx < 0) return;
+
+    const lastUser = activeMessages[lastUserIdx];
+    const trimmedHistory = activeMessages.slice(0, lastUserIdx + 1);
+    const trailingAssistantMsgs = activeMessages.slice(lastUserIdx + 1);
+
+    if (trailingAssistantMsgs.length > 0 && activeChatId) {
+      if (user.isGuest) {
+        setChats((prev) => {
+          const next = prev.map((c) =>
+            c.id === activeChatId
+              ? {
+                  ...c,
+                  messages: trimmedHistory,
+                  messageCount: trimmedHistory.length,
+                  updatedAt: Date.now(),
+                }
+              : c
+          );
+          saveLocalChats(next);
+          return next;
+        });
+      } else {
+        for (const stale of trailingAssistantMsgs) {
+          try {
+            await deleteCloudMessage(user.uid, activeChatId, stale.id);
+          } catch (delErr) {
+            console.error("Could not remove previous assistant message:", delErr);
+          }
+        }
+      }
+    }
+
+    await sendMessage(lastUser.content, undefined, undefined, {
+      skipUserAppend: true,
+      historyOverride: trimmedHistory,
+    });
   };
 
   const handleCopyMessage = async (msgId: string, content: string) => {
@@ -1746,6 +2536,74 @@ export default function App() {
           </div>
 
           <div className="flex items-center gap-2 shrink-0">
+            <div className="relative" ref={voiceMenuRef}>
+              <button
+                type="button"
+                onClick={() => setShowVoiceMenu((v) => !v)}
+                aria-expanded={showVoiceMenu}
+                aria-haspopup="menu"
+                title={`Sound voice: ${activeVoiceOption.label} (${activeVoiceOption.gender})`}
+                className="inline-flex items-center gap-1.5 rounded-lg border border-[#79e4ff]/22 bg-[#0b1022]/85 px-2.5 py-1.5 text-xs font-semibold text-[#e6eeff] transition hover:border-[#79e4ff]/55 hover:bg-[#131c3a] whitespace-nowrap shrink-0"
+              >
+                <Volume2 className="h-3.5 w-3.5 text-[#79e4ff] shrink-0" />
+                <span>{activeVoiceOption.label}</span>
+                <span className="hidden text-[#8f97ba] sm:inline">
+                  · {activeVoiceOption.gender}
+                </span>
+                <span className="text-[11px] text-[#9297b7]">⌄</span>
+              </button>
+
+              {showVoiceMenu && (
+                <div
+                  role="menu"
+                  aria-label="Select sound voice"
+                  className="absolute right-0 top-full z-40 mt-2 w-[250px] overflow-hidden rounded-2xl border border-[#79e4ff]/20 bg-[#090e1f] p-2 shadow-2xl"
+                >
+                  <div className="flex items-center justify-between px-2.5 py-1 text-[11px] font-semibold text-[#868ab0]">
+                    <span>Sound Voice</span>
+                    <span className="text-[#79e4ff]">5 Voices</span>
+                  </div>
+                  <div className="mt-1 space-y-1">
+                    {VOICE_OPTIONS.map((v, idx) => {
+                      const active = activeVoiceOption.id === v.id;
+                      return (
+                        <button
+                          key={v.id}
+                          type="button"
+                          role="menuitemradio"
+                          aria-checked={active}
+                          onClick={() => handleSelectVoice(v.id)}
+                          className={`flex w-full items-center justify-between rounded-xl px-3 py-2 text-left transition ${
+                            active
+                              ? "bg-[#151e3d] text-white"
+                              : "text-[#cfd1ea] hover:bg-[#10162f]"
+                          }`}
+                        >
+                          <div className="min-w-0 flex-1 pr-2">
+                            <div className="flex items-center gap-2 text-xs font-semibold">
+                              <span className="text-[#79e4ff] tabular-nums">
+                                {idx + 1}.
+                              </span>
+                              <span>{v.label}</span>
+                              <span className="rounded-md border border-[#99a0ff]/20 bg-[#0b1022] px-1.5 py-0.5 text-[10px] font-medium text-[#b8c4ea]">
+                                {v.gender}
+                              </span>
+                            </div>
+                            <div className="mt-0.5 text-[11px] text-[#8b8fb3]">
+                              {v.style}
+                            </div>
+                          </div>
+                          {active && (
+                            <Check className="h-4 w-4 shrink-0 text-[#79e4ff]" />
+                          )}
+                        </button>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
+            </div>
+
             <button
               type="button"
               onClick={() => {
@@ -1975,35 +2833,99 @@ export default function App() {
 
                         <MarkdownRenderer content={msg.content} />
 
-                        {msg.groundingSources &&
-                          msg.groundingSources.length > 0 && (
-                            <div className="mt-3 border-t border-[#99a0ff]/12 pt-2.5">
-                              <div className="mb-1.5 text-[11px] font-semibold text-[#8f93b6]">
-                                Sources
-                              </div>
-                              <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs">
-                                {msg.groundingSources.map((src, sIdx) => (
-                                  <a
-                                    key={`${src.uri}_${sIdx}`}
-                                    href={src.uri}
-                                    target="_blank"
-                                    rel="noopener noreferrer"
-                                    className="max-w-[260px] truncate text-[#79e4ff] underline underline-offset-2 hover:text-[#b9f1ff]"
-                                  >
-                                    {src.title}
-                                  </a>
-                                ))}
-                              </div>
-                            </div>
-                          )}
+                        {((msg.searchQueries && msg.searchQueries.length > 0) ||
+                          (msg.groundingSources &&
+                            msg.groundingSources.length > 0)) && (
+                          <div className="mt-3 rounded-xl border border-[#79e4ff]/14 bg-[#080d1e]/75 p-3">
+                            {msg.searchQueries &&
+                              msg.searchQueries.length > 0 && (
+                                <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px] text-[#9ea6c9]">
+                                  <Globe className="h-3.5 w-3.5 text-[#79e4ff]" />
+                                  <span className="font-semibold text-[#b8f3ff]">
+                                    Web searched:
+                                  </span>
+                                  {msg.searchQueries.map((sq, sqIdx) => (
+                                    <span
+                                      key={`${sq}_${sqIdx}`}
+                                      className="rounded-md border border-[#79e4ff]/20 bg-[#0d1630] px-2 py-0.5 text-[11px] text-[#dce8ff]"
+                                    >
+                                      {sq}
+                                    </span>
+                                  ))}
+                                </div>
+                              )}
+                            {msg.groundingSources &&
+                              msg.groundingSources.length > 0 && (
+                                <>
+                                  <div className="mb-1.5 text-[11px] font-semibold text-[#8f93b6]">
+                                    Verified Sources
+                                  </div>
+                                  <div className="flex flex-wrap gap-2 text-xs">
+                                    {msg.groundingSources.map((src, sIdx) => (
+                                      <a
+                                        key={`${src.uri}_${sIdx}`}
+                                        href={src.uri}
+                                        target="_blank"
+                                        rel="noopener noreferrer"
+                                        className="inline-flex max-w-[260px] items-center gap-1.5 truncate rounded-lg border border-[#79e4ff]/18 bg-[#0c1329] px-2.5 py-1 text-[#79e4ff] transition hover:border-[#79e4ff]/45 hover:text-[#b9f1ff]"
+                                      >
+                                        <span className="truncate">
+                                          {src.title}
+                                        </span>
+                                      </a>
+                                    ))}
+                                  </div>
+                                </>
+                              )}
+                          </div>
+                        )}
 
-                        <div className="mt-2 flex items-center gap-2 opacity-0 transition-opacity group-hover:opacity-100 focus-within:opacity-100">
+                        <div className="mt-2.5 flex flex-wrap items-center gap-2">
+                          <button
+                            type="button"
+                            onClick={() => handleMuteToggleForMessage(msg)}
+                            title={
+                              speakingMsgId === msg.id
+                                ? "Mute voice playback"
+                                : "Play sound for this response"
+                            }
+                            aria-label={
+                              speakingMsgId === msg.id
+                                ? "Mute response sound"
+                                : "Play response sound"
+                            }
+                            className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-[11px] font-medium transition ${
+                              speakingMsgId === msg.id
+                                ? "border-[#79e4ff]/55 bg-[#79e4ff]/16 text-[#b8f3ff]"
+                                : "border-[#99a0ff]/20 bg-[#0b1022]/85 text-[#c8d0f0] hover:border-[#79e4ff]/45 hover:text-white"
+                            }`}
+                          >
+                            {speakingMsgId === msg.id ? (
+                              isLoadingAudio ? (
+                                <>
+                                  <Loader2 className="h-3.5 w-3.5 animate-spin text-[#79e4ff]" />
+                                  <span>Mute</span>
+                                </>
+                              ) : (
+                                <>
+                                  <VolumeX className="h-3.5 w-3.5 text-[#79e4ff]" />
+                                  <span>Mute</span>
+                                </>
+                              )
+                            ) : (
+                              <>
+                                <Volume2 className="h-3.5 w-3.5 text-[#79e4ff]" />
+                                <span>Sound</span>
+                              </>
+                            )}
+                          </button>
+
                           <button
                             type="button"
                             onClick={() =>
                               handleCopyMessage(msg.id, msg.content)
                             }
-                            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-[#9ea2c4] hover:bg-[#99a0ff]/12 hover:text-white"
+                            className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-[#9ea2c4] transition hover:bg-[#99a0ff]/12 hover:text-white"
                           >
                             {copiedMessageId === msg.id ? (
                               <>
@@ -2022,7 +2944,7 @@ export default function App() {
                             <button
                               type="button"
                               onClick={handleRegenerateLast}
-                              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-[#9ea2c4] hover:bg-[#99a0ff]/12 hover:text-white"
+                              className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11px] text-[#9ea2c4] transition hover:bg-[#99a0ff]/12 hover:text-white"
                             >
                               <RefreshCw className="h-3.5 w-3.5" />
                               <span>Regenerate</span>
@@ -2081,22 +3003,43 @@ export default function App() {
                     <MarkdownRenderer content={streamingContent} isStreaming />
                   )}
 
-                  {streamingSources.length > 0 && (
-                    <div className="mt-3 border-t border-[#79e4ff]/12 pt-2.5 text-xs">
-                      <span className="mr-2 font-semibold text-[#8f93b6]">
-                        Sources:
-                      </span>
-                      {streamingSources.map((s, i) => (
-                        <a
-                          key={`${s.uri}_${i}`}
-                          href={s.uri}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="mr-3 text-[#79e4ff] underline"
-                        >
-                          {s.title}
-                        </a>
-                      ))}
+                  {(streamingSearchQueries.length > 0 ||
+                    streamingSources.length > 0) && (
+                    <div className="mt-3 rounded-xl border border-[#79e4ff]/14 bg-[#080d1e]/75 p-3 text-xs">
+                      {streamingSearchQueries.length > 0 && (
+                        <div className="mb-2 flex flex-wrap items-center gap-1.5 text-[11px] text-[#9ea6c9]">
+                          <Globe className="h-3.5 w-3.5 text-[#79e4ff]" />
+                          <span className="font-semibold text-[#b8f3ff]">
+                            Web searched:
+                          </span>
+                          {streamingSearchQueries.map((sq, i) => (
+                            <span
+                              key={`${sq}_${i}`}
+                              className="rounded-md border border-[#79e4ff]/20 bg-[#0d1630] px-2 py-0.5 text-[11px] text-[#dce8ff]"
+                            >
+                              {sq}
+                            </span>
+                          ))}
+                        </div>
+                      )}
+                      {streamingSources.length > 0 && (
+                        <div>
+                          <span className="mr-2 font-semibold text-[#8f93b6]">
+                            Sources:
+                          </span>
+                          {streamingSources.map((s, i) => (
+                            <a
+                              key={`${s.uri}_${i}`}
+                              href={s.uri}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="mr-3 text-[#79e4ff] underline"
+                            >
+                              {s.title}
+                            </a>
+                          ))}
+                        </div>
+                      )}
                     </div>
                   )}
                 </div>
@@ -2158,6 +3101,49 @@ export default function App() {
               </div>
             )}
 
+            {(isListening || isUnderstandingVoice) && (
+              <div className="mb-2.5 flex flex-col gap-2 rounded-xl border border-[#79e4ff]/28 bg-[#0e1733]/92 px-3 py-2.5 text-xs">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <div className="flex min-w-0 flex-1 items-center gap-2.5">
+                    <span
+                      className={`h-2.5 w-2.5 shrink-0 rounded-full ${
+                        isUnderstandingVoice
+                          ? "animate-spin border border-[#79e4ff] border-t-transparent"
+                          : "animate-pulse bg-red-400"
+                      }`}
+                    />
+                    <span className="truncate text-[#dbe7ff]">
+                      {isUnderstandingVoice
+                        ? "Understanding your voice..."
+                        : voiceLiveTranscript ||
+                          "Listening... tap muted mic to cancel or Send to submit"}
+                    </span>
+                  </div>
+
+                  {!isUnderstandingVoice && (
+                    <span className="shrink-0 rounded-md border border-[#79e4ff]/25 bg-[#091229] px-2 py-0.5 font-mono text-[11px] text-[#79e4ff]">
+                      {voicePitchHz ? `${voicePitchHz} Hz` : "Pitch -- Hz"}
+                    </span>
+                  )}
+                </div>
+
+                {!isUnderstandingVoice && (
+                  <div
+                    className="flex h-7 items-end gap-[3px] rounded-lg bg-[#080e22]/85 px-2 py-1"
+                    aria-label="Live voice sound wave"
+                  >
+                    {voiceWaveBars.map((level, idx) => (
+                      <span
+                        key={idx}
+                        className="flex-1 rounded-full bg-gradient-to-t from-[#79e4ff] via-[#a98bff] to-[#f4f1ff] transition-[height] duration-75"
+                        style={{ height: `${Math.max(12, level)}%` }}
+                      />
+                    ))}
+                  </div>
+                )}
+              </div>
+            )}
+
             <textarea
               ref={textareaRef}
               rows={1}
@@ -2167,15 +3153,19 @@ export default function App() {
                 if (e.nativeEvent.isComposing) return;
                 if (e.key === "Enter" && !e.shiftKey) {
                   e.preventDefault();
-                  sendMessage();
+                  if (isListening) {
+                    finishAndSendVoiceInput();
+                  } else {
+                    sendMessage();
+                  }
                 }
               }}
               placeholder={`Ask ${getBuxModelMeta(buxModel).name} anything (${getBuxModelMeta(buxModel).shortTag})...`}
               className="block max-h-[150px] min-h-[30px] w-full resize-none bg-transparent text-sm leading-relaxed text-[#f4f1ff] placeholder-[#9296b5] outline-none"
             />
 
-            <div className="mt-2.5 flex items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
+            <div className="mt-2.5 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-wrap items-center gap-2">
                 <button
                   type="button"
                   onClick={() => fileInputRef.current?.click()}
@@ -2190,6 +3180,7 @@ export default function App() {
                   type="button"
                   onClick={() => setEnableSearch((v) => !v)}
                   aria-pressed={enableSearch}
+                  title="Always search live web (auto-activates on current-event & URL queries)"
                   className={`inline-flex items-center gap-1.5 rounded-lg border px-2.5 py-1 text-xs font-medium transition whitespace-nowrap shrink-0 ${
                     enableSearch
                       ? "border-[#79e4ff]/50 bg-[#79e4ff]/14 text-[#b8f3ff]"
@@ -2205,43 +3196,65 @@ export default function App() {
                 <button
                   type="button"
                   onClick={toggleVoiceInput}
-                  title={isListening ? "Stop dictation" : "Voice dictation"}
-                  aria-label={isListening ? "Stop dictation" : "Voice dictation"}
+                  disabled={isUnderstandingVoice || isGenerating}
+                  title={
+                    isListening
+                      ? "Cancel voice message"
+                      : "Speak to BuRo3 (Voice Recognition)"
+                  }
+                  aria-label={
+                    isListening
+                      ? "Cancel voice message"
+                      : "Start voice recognition"
+                  }
                   className={`grid h-8 w-8 place-items-center rounded-full transition ${
                     isListening
-                      ? "bg-red-500/25 text-red-300"
+                      ? "bg-red-500/25 text-red-300 ring-2 ring-red-400/50 hover:bg-red-500/35"
                       : "text-[#b0b3d1] hover:bg-[#9185ff]/16 hover:text-white"
                   }`}
                 >
-                  {isListening ? (
+                  {isUnderstandingVoice ? (
+                    <Loader2 className="h-4 w-4 animate-spin text-[#79e4ff]" />
+                  ) : isListening ? (
                     <MicOff className="h-4 w-4" />
                   ) : (
                     <Mic className="h-4 w-4" />
                   )}
                 </button>
 
-                {isGenerating ? (
+                {isGenerating && (
                   <button
                     type="button"
                     onClick={() => abortControllerRef.current?.abort()}
-                    title="Stop generating"
-                    aria-label="Stop generating"
-                    className="grid h-9 w-9 place-items-center rounded-full border border-white/25 bg-[#2a2f5d] text-white transition hover:bg-[#383f7a]"
+                    title="Cancel response"
+                    aria-label="Cancel response"
+                    className="inline-flex h-9 items-center gap-1.5 rounded-full border border-red-400/35 bg-red-500/14 px-3 text-xs font-semibold text-red-200 transition hover:bg-red-500/25 whitespace-nowrap shrink-0"
                   >
-                    <Square className="h-3.5 w-3.5 fill-current" />
-                  </button>
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => sendMessage()}
-                    disabled={!inputValue.trim() && attachments.length === 0}
-                    title="Send message"
-                    aria-label="Send message"
-                    className="grid h-9 w-9 place-items-center rounded-full border border-white/25 bg-gradient-to-br from-[#e0ceff] via-[#a68aff] to-[#6ccfe9] text-[#11132a] shadow-[0_4px_18px_rgba(141,117,255,0.34)] transition hover:scale-105 disabled:opacity-45 disabled:hover:scale-100"
-                  >
-                    <ArrowUp className="h-4 w-4 stroke-[2.5]" />
+                    <Square className="h-3 w-3 fill-current" />
+                    <span>Cancel</span>
                   </button>
                 )}
+
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (isListening) {
+                      finishAndSendVoiceInput();
+                    } else {
+                      sendMessage();
+                    }
+                  }}
+                  disabled={
+                    isGenerating ||
+                    isUnderstandingVoice ||
+                    (!isListening && !inputValue.trim() && attachments.length === 0)
+                  }
+                  title="Send message"
+                  aria-label="Send message"
+                  className="grid h-9 w-9 place-items-center rounded-full border border-white/25 bg-gradient-to-br from-[#e0ceff] via-[#a68aff] to-[#6ccfe9] text-[#11132a] shadow-[0_4px_18px_rgba(141,117,255,0.34)] transition hover:scale-105 disabled:opacity-45 disabled:hover:scale-100"
+                >
+                  <ArrowUp className="h-4 w-4 stroke-[2.5]" />
+                </button>
               </div>
             </div>
           </div>
@@ -2274,7 +3287,9 @@ export default function App() {
           setMode(nextMode);
           if (starterPrompt) {
             handleNewChat();
-            sendMessage(starterPrompt, nextMode);
+            void sendMessage(starterPrompt, nextMode, undefined, {
+              forceNewChat: true,
+            });
           } else {
             const label =
               ASSISTANT_MODES.find((m) => m.id === nextMode)?.title || nextMode;
